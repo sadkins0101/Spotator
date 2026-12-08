@@ -1,0 +1,161 @@
+# Spotator (Spot Rotator)
+
+**Click a spot in AetherSDR. See where it is. Turn your antenna to it.**
+
+Spotator is a small desktop app that sits beside [AetherSDR](https://github.com/aethersdr/AetherSDR). When you click a DX spot on AetherSDR's panadapter, Spotator looks the station up, draws the great-circle path from your station on a map centred on you, and turns your rotator to the heading, at the press of a button or a hotkey, or straight away if you ask it to.
+
+![Spotator's main window](docs/screenshot.png)
+
+## What it does
+
+1. **Hears the click.** When you click a spot's label on the panadapter, AetherSDR tells its TCI clients. Spotator listens; it never sends AetherSDR a command.
+2. **Looks the station up** on QRZ.com (XML subscription), falling back to HamQTH (free). It shows the call, frequency, name and location.
+3. **Works out the heading,** short path and long path, with distances, and draws it on an azimuthal-equidistant map: every straight line from the centre is a true beam heading.
+4. **Turns the rotator** when you press **Turn**, press the Turn hotkey, double-click a spot in the history, or, with *Turn automatically* on, as soon as the click resolves.
+
+**It never guesses.** If a lookup gives only a country or state centre, or the location of someone else's home record, Spotator shows why, clears the heading, and nothing turns. You can always type a heading yourself.
+
+## Rotators
+
+Spotator talks **Yaesu GS-232A over TCP**: `C` to read the heading, `Maaa` to turn, `S` to stop.
+
+| Rotator | Status |
+|---|---|
+| microHAM ARCO (firmware 4.2.B) | Tested, including the ARCO's own screen over VNC. |
+| Other GS-232A controllers on the network | Should work; not yet a selectable model. Contributions welcome. |
+| Hamlib `rotctld` | Under consideration: it would cover most rotators Hamlib supports. |
+
+Adding a GS-232A controller is one entry in [`spotator/rotators.py`](spotator/rotators.py).
+
+## Requirements
+
+- AetherSDR with its TCI server on.
+- Python 3.11 or newer, on macOS, Windows or Linux.
+- A QRZ.com XML subscription, or a free HamQTH account, for lookups.
+- A rotator controller reachable over the network (see above).
+
+## Install
+
+```sh
+pipx install git+https://github.com/sadkins0101/Spotator.git
+spotator
+```
+
+Or from a clone:
+
+```sh
+git clone https://github.com/sadkins0101/Spotator.git
+cd Spotator
+uv venv && uv pip install -e .
+.venv/bin/spotator
+```
+
+(On Windows the last line is `.venv\Scripts\spotator`.)
+
+## Set up
+
+**In AetherSDR**
+1. Turn TCI on: *Settings → Autostart TCI with AetherSDR*, or the **TCI** tile in the applet drawer (the ▼ at the right end of the applet buttons).
+2. Get spots: *Settings → SpotHub…*, **Cluster** tab, enter your callsign and **Connect**.
+3. Click a spot's label on the panadapter. (A double-click in SpotHub's Spot List only tunes, and *SpotHub → Display → Passive* blocks clicks from reaching TCI.)
+
+**In Spotator**, open **Settings…** (⌘, on a Mac):
+
+| Tab | What to set |
+|---|---|
+| Home and map | Your grid square (`FN31pr`) or coordinates (`41.71, -72.73`); miles or km; street map at local zoom; the five zoom radii. |
+| Display | Map theme (Dark, Light, Night red, or match the system); greyline on or off and how strong; how long old spots take to fade. |
+| Rotator | The model, its address and GS-232A port; your antenna, for the beam-width wedge; for the ARCO, its VNC port and password. |
+| Turning | The Turn hotkey: ⌃⌥T on a Mac, Ctrl+Alt+T elsewhere, or none. |
+| Spots and callbooks | AetherSDR's TCI address (`ws://localhost:50001`), your QRZ and HamQTH log-ins. |
+
+**On a microHAM ARCO**, open the LAN menu, tick **CONTROL PROTOCOL** and set it to **Yaesu GS-232A**. Changing any LAN setting switches the ARCO's LAN off: tick **LAN ENABLED** again before leaving the menu. The ARCO takes four connections at once, so other rotator software can stay connected too.
+
+## Turning
+
+Every way of turning goes to the heading in the **Turn to** box:
+
+- **Turn**, or Return in the box.
+- **The Turn hotkey.** On a Mac it works from any app, AetherSDR included, using the system's hotkey registration (no Accessibility permission needed). On Windows and Linux it works while Spotator's window is in front, for now.
+- **Turn automatically on AetherSDR spot clicks** (off by default). Only the latest click turns, along the short path. Typed lookups always wait for Turn, and a spot with no trustworthy heading never turns.
+- **Double-click a row** in *Last 10 spots* to turn back to it.
+
+If nothing can be turned (empty box, rotator not connected), Spotator says why, and beeps too when the turn came from the hotkey, auto-turn or the history, since you may be looking elsewhere. **Stop** (or Esc) stops the rotator whoever started the turn.
+
+> Spotator moves real hardware. Auto-turn is off until you tick it, and the history is there to turn back after a mis-click.
+
+## Where the heading comes from
+
+Spotator uses a location only when it is the station's own, precise one:
+
+- **QRZ:** a location set by the station, a geocoded address, the station's grid, or a ZIP code centre. A state or country centre is shown as a warning with the heading it would give, never used.
+- **HamQTH:** the station's locator (4 characters or more); its latitude and longitude only when they fall inside that locator.
+- **Portable and prefixed calls** (`W1CALL/P`, `VP2V/W1CALL`): a home record returned instead is not used; the station may be elsewhere.
+
+Each spot shows its source, e.g. *Location: QRZ, location set by the station*.
+
+## The spot and the history
+
+Each spot shows the call and frequency (or "(typed)" for a call you looked up), then the name and location from the first callbook record returned, even when that record gives no heading. If it is another call's record, such as W1CALL's for VP2V/W1CALL, Spotator says whose.
+
+**Last 10 spots** is a table, newest first: time, call, heading (or "⚠ none"), the heading you turned to (✓), MHz, name and location. Click a row to show that spot again; double-click it to turn to it.
+
+## Menus
+
+- **File:** Look Up a Call… (⌘L; Ctrl+L on Windows and Linux), ARCO Screen…, Settings…, Quit. On a Mac, Settings, Quit and About sit in the Spotator menu as usual.
+- **Rotator:** Connect/Disconnect, Turn to the Heading in the Box, Stop (Esc), Turn Automatically on AetherSDR Spot Clicks.
+- **Map:** the five zoom levels (⌘1–⌘5; Ctrl+1–5 on Windows and Linux), Zoom In, Zoom Out, Show Greyline and Theme.
+- **Window** (Mac) and **Help**.
+
+## The map
+
+Azimuthal equidistant, centred on home. Five zoom levels (Local, State, Country, Country+, World) plus any radius between; at World the ring is the far side of the Earth.
+
+- Local zoom can show OpenStreetMap street tiles (needs internet). They are cached and fetched at most two at a time, with an identifying User-Agent, following OSM's tile usage policy.
+- Beyond that, offline Natural Earth outlines: coasts, lakes, borders, states and provinces, cities.
+- Orange is the rotator's heading, with a soft wedge as wide as your antenna's beam (typical widths for Yagis of 2 to 6+ elements, Hexbeam and Moxon, or your own). Dashed cyan is the heading in the Turn box, yellow the selected spot.
+- Other spots fade to faint ghosts as they age; the newest and the selected one stay solid. Spots beyond the radius sit on the ring in their direction. Clicking the map sets a heading.
+- The greyline: the night side shaded, easing through twilight from sunset to 12° below the horizon, with a small sun where it is overhead. Its strength is up to you.
+- Three themes: Dark, Light, and Night, a dim red for dark-adapted eyes.
+
+## microHAM ARCO screen (VNC)
+
+**ARCO screen…** shows the ARCO's own display, view-only. The **Operate** switch, off each time the window opens, passes your clicks and keys to the ARCO, and those can turn the rotator. Enable VNC in the ARCO's LAN menu (default port 5900, default password `ARCO`, first 8 characters count). The ARCO allows one viewer at a time, and VNC is unencrypted: use it on your own network.
+
+## Privacy
+
+- **Stored on your computer:** settings in an INI file (`~/.config/spotator/spotator.ini` on macOS and Linux, `%APPDATA%\spotator\spotator.ini` on Windows); passwords in the system keychain (macOS Keychain, Windows Credential Locker, Secret Service on Linux), never in a file; street map tiles in the system's cache folder. Callbook results stay in memory for at most an hour and are never written to disk.
+- **Sent over the internet:** the callsigns you click or type, with your log-in, to QRZ.com and HamQTH (HTTPS). QRZ's login takes the password as a URL parameter, as QRZ's XML interface specifies; HamQTH's goes in the request body. The street map is on by default: whenever the map shows 120 km or less around home, it fetches tiles from OpenStreetMap's servers, which reveals roughly where home is. Turn it off in Settings → Home and map.
+- **Nothing else.** No telemetry, no analytics, no update checks.
+
+## Development
+
+```sh
+uv venv --allow-existing && uv pip install -e '.[dev]'
+.venv/bin/python -m pytest
+.venv/bin/ruff check .
+```
+
+(On Windows, `.venv\Scripts\` in place of `.venv/bin/`.) The tests run Qt off-screen by themselves.
+
+The tests use no network, no real settings, cache or keychain: callbooks are faked, the rotator is a GS-232A simulator (`tests/sim.py`) on 127.0.0.1, and TCI and VNC are local fake servers. On a Mac, two hotkey tests hold ⌃⌥⇧F19 for a moment. The OpenSSL check in `tests/test_vncauth.py` is skipped if OpenSSL's legacy provider is missing.
+
+The icon, `spotator/data/icon.png`, is drawn by `tools/make_icon.py` (`--icns` also makes a macOS `.icns`). The map data is built by `tools/build_mapdata.py`; see `spotator/data/NOTICE.md`.
+
+## Not yet checked on real hardware
+
+- QRZ's `geoloc` field on many live records (the rules follow QRZ's XML specification). If a record has none, QRZ results warn rather than turn, and HamQTH is tried next.
+- Windows and Linux beyond the test suite.
+
+Reports welcome.
+
+## Credits and license
+
+Spotator is free software under the [GNU General Public License v3.0 or later](LICENSE).
+
+- Map outlines: [Natural Earth](https://www.naturalearthdata.com/) (public domain).
+- Street map: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.
+- Callbook data: [QRZ.com](https://www.qrz.com/). Data provided by [HamQTH.com](https://www.hamqth.com/).
+- Built with [Qt for Python (PySide6)](https://doc.qt.io/qtforpython/), used under the LGPL v3.
+
+Spotator is an independent project, not affiliated with AetherSDR, FlexRadio, microHAM, Yaesu, QRZ.com or HamQTH. microHAM, ARCO and Yaesu are trademarks of their owners.
