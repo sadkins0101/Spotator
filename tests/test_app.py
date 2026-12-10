@@ -5,7 +5,8 @@ import pytest
 from conftest import wait_until
 from test_rotator_link import ARCO_LIKE, SimThread
 
-from spotator import settings
+import spotator
+from spotator import app, settings
 from spotator.app import MAX_RECENT, RECENT_COLUMNS, MainWindow, SettingsDialog, _freq_text, _mhz_text
 from spotator.callbook import Callbook, Credentials
 from spotator.tci import SpotClick
@@ -594,3 +595,23 @@ def test_a_port_out_of_range_in_the_settings_file_falls_back(window_factory):
     loaded = settings.load()
     assert loaded.rotator_port == settings.AppSettings().rotator_port
     assert loaded.vnc_port == settings.AppSettings().vnc_port
+
+
+@pytest.mark.parametrize("args, code, says", [
+    (["--help"], 0, "usage: spotator"),
+    (["-h"], 0, "usage: spotator"),
+    (["--version"], 0, f"Spotator {spotator.__version__}"),
+    (["--hlep"], 2, "unrecognized arguments: --hlep"),
+])
+def test_command_line_options_never_open_the_app(monkeypatch, capsys, args, code, says):
+    """Opening the app connects to the rotator, so asking for help must not."""
+    def opened(*_args):
+        raise AssertionError("the app opened")
+
+    monkeypatch.setattr(app, "QApplication", opened)
+    monkeypatch.setattr(app, "MainWindow", opened)
+    with pytest.raises(SystemExit) as exit_info:
+        app.main(args)
+    out = capsys.readouterr()
+    assert exit_info.value.code == code
+    assert says in out.out + out.err

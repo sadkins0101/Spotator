@@ -9,6 +9,7 @@ shows a warning with the reasons, clears the heading, and nothing turns.
 
 from __future__ import annotations
 
+import argparse
 import html
 import sys
 import time
@@ -1314,7 +1315,20 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
 
-def main() -> int:
+def _parse_args(argv: list[str] | None) -> None:
+    """--help and --version, and an error for anything else: a mistyped option must
+    not open the app, which connects to the rotator as it starts."""
+    parser = argparse.ArgumentParser(
+        prog="spotator",
+        description="Click a spot in AetherSDR, see where it is, and turn your antenna to it. "
+                    "With no options, opens Spotator's window; everything is set up in Settings there.",
+        epilog=f"Set-up guide: {REPO_URL}")
+    parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
+    parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    _parse_args(argv)
     macos.set_app_name(APP_NAME)  # the menu bar's app menu, instead of "Python"
     app = QApplication(sys.argv)
     macos.install_menu_wording(app)
