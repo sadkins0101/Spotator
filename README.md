@@ -29,28 +29,56 @@ Adding a GS-232A controller is one entry in [`spotator/rotators.py`](spotator/ro
 
 ## Requirements
 
-- AetherSDR with its TCI server on.
-- Python 3.11 or newer, on macOS, Windows or Linux.
+- AetherSDR 26.6.1 or newer (the first release that reports spot clicks over TCI), with its TCI server on.
+- Python 3.11 or newer, on macOS, Windows or Linux. The install below downloads a suitable Python if you don't have one; the one built into macOS is too old.
 - A QRZ.com XML subscription, or a free HamQTH account, for lookups.
 - A rotator controller reachable over the network (see above).
 
 ## Install
 
+Spotator installs from a terminal, using [uv](https://docs.astral.sh/uv/), a free installer for Python programs. uv downloads a suitable Python if you need one, and keeps Spotator and its parts separate from anything else on your computer.
+
+**1. Get uv** (skip this if you have it). On a Mac or Linux:
+
 ```sh
-pipx install git+https://github.com/sadkins0101/Spotator.git
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+Then close that terminal and open a new one.
+
+**2. Install Spotator** (the download is a little over 100 MB, nearly all of it Qt):
+
+```sh
+uv tool install --reinstall "spotator @ https://github.com/sadkins0101/Spotator/archive/refs/heads/main.zip"
+```
+
+**3. Start it:**
+
+```sh
 spotator
 ```
 
-Or from a clone:
+On a Mac or Linux, leave that terminal open: closing it closes Spotator. If the terminal can't find `spotator`, run `uv tool update-shell` and open a new one.
+
+**On Linux**, Qt also needs `libxcb-cursor0` (on Debian or Ubuntu, `sudo apt install libxcb-cursor0`), and saving passwords needs a keyring such as GNOME Keyring.
+
+### Update
+
+Quit Spotator and run the command in step 2 again. Your settings and passwords stay. (`uv tool upgrade` won't do: it can say "Nothing to upgrade" when there is something newer.)
+
+### Uninstall
 
 ```sh
-git clone https://github.com/sadkins0101/Spotator.git
-cd Spotator
-uv venv && uv pip install -e .
-.venv/bin/spotator
+uv tool uninstall spotator
 ```
 
-(On Windows the last line is `.venv\Scripts\spotator`.)
+That leaves your settings and passwords. To remove those too on a Mac, delete the folders `~/.config/spotator` and `~/Library/Caches/spotator`, and the `spotator` items in Keychain Access. [Privacy](#privacy) says where they are on other systems.
 
 ## Set up
 
@@ -67,7 +95,7 @@ uv venv && uv pip install -e .
 | Display | Map theme (Dark, Light, Night red, or match the system); greyline on or off and how strong; how long old spots take to fade. |
 | Rotator | The model, its address and GS-232A port; your antenna, for the beam-width wedge; for the ARCO, its VNC port and password. |
 | Turning | The Turn hotkey: ⌃⌥T on a Mac, Ctrl+Alt+T elsewhere, or none. |
-| Spots and callbooks | AetherSDR's TCI address (`ws://localhost:50001`), your QRZ and HamQTH log-ins. |
+| Spots and callbooks | AetherSDR's TCI address: `ws://localhost:50001`, or with AetherSDR on another computer, that computer's address in place of `localhost`. Your QRZ and HamQTH log-ins. |
 
 **On a microHAM ARCO**, open the LAN menu, tick **CONTROL PROTOCOL** and set it to **Yaesu GS-232A**. Changing any LAN setting switches the ARCO's LAN off: tick **LAN ENABLED** again before leaving the menu. The ARCO takes four connections at once, so other rotator software can stay connected too.
 
@@ -131,9 +159,12 @@ Azimuthal equidistant, centred on home. Five zoom levels (Local, State, Country,
 ## Development
 
 ```sh
+git clone https://github.com/sadkins0101/Spotator.git
+cd Spotator
 uv venv --allow-existing && uv pip install -e '.[dev]'
 .venv/bin/python -m pytest
 .venv/bin/ruff check .
+.venv/bin/spotator
 ```
 
 (On Windows, `.venv\Scripts\` in place of `.venv/bin/`.) The tests run Qt off-screen by themselves.
