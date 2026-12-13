@@ -205,11 +205,14 @@ class SpotFeed(QObject):
             client.spotReceived.connect(lambda spot, name=name: self._on_spot(name, spot))
             client.lineReceived.connect(lambda line, name=name: self.console[name].append(line))
             client.statusChanged.connect(self._publish_status)
+            client.connectedChanged.connect(lambda on, name=name: self._on_connected(name, on))
             self.clients[name] = client
             self.console[name] = deque(maxlen=CONSOLE_LINES)
         self.spots: dict[str, FeedSpot] = {}
-        self.last_spot: dict[str, tuple[float, str]] = {}
-        """Each kind's (CLUSTER, RBN) latest spot kept: (when, the tab it came in on)."""
+        self.last_spot: dict[tuple[str, str], float] = {}
+        """(kind, tab) → when the latest spot of that kind (CLUSTER or RBN) came in on that tab."""
+        self._up_since: dict[str, float] = {}
+        """tab → when its current connection came up; absent while it's down."""
         self.positions: dict[str, Position] = {}
         self._asked: set[str] = set()
         self._unsaved: set[str] = set()
@@ -284,18 +287,19 @@ class SpotFeed(QObject):
         LIVE_S on a connection that's still up; WAITING while its tab connects, retries, or is up
         with none lately; OFF when nothing that could bring them is connected."""
         own, f = self.clients[kind], self.feeds[kind]
-        heard = self.last_spot.get(kind)
         now = self._now()
-        if heard is not None and now - heard[0] <= LIVE_S and self.clients[heard[1]].wanted:
-            via = "" if heard[1] == kind else f", through the {heard[1]} connection"
-            tip = f"{kind}: live{via}. The last spot came {_ago(now - heard[0])} ago."
+        heard = [(when, tab) for tab in FEEDS if (when := self._since_up(kind, tab)) is not None]
+        if heard and now - max(heard)[0] <= LIVE_S:
+            when, tab = max(heard)
+            via = "" if tab == kind else f", through the {tab} connection"
+            tip = f"{kind}: live{via}. The last spot came {_ago(now - when)} ago."
             return Light(LIVE, "live", tip + self._hidden(kind))
         if own.wanted:
             if own.connected:
-                text = "no spots yet" if heard is None else "quiet"
+                mine = self._since_up(kind, kind)
+                text = "no spots yet" if mine is None else "quiet"
                 tip = (f"{kind}: {_sentence(own.status)} " +
-                       ("No spots yet." if heard is None else
-                        f"No {kind} spots for {_ago(now - heard[0])}."))
+                       ("No spots yet." if mine is None else f"No {kind} spots for {_ago(now - mine)}."))
                 if kind == RBN:
                     tip += " A cluster sends RBN spots only when asked (SET/SKIMMER, under Startup Commands)."
             else:
@@ -312,6 +316,20 @@ class SpotFeed(QObject):
         if kind == RBN and self.clients[CLUSTER].wanted:
             tip += " The Cluster connection isn't bringing RBN spots either."
         return Light(OFF, "off", tip)
+
+    def _since_up(self, kind: str, tab: str) -> float | None:
+        """When the latest spot of this kind came in on this tab, if its connection is up now and has
+        been since then: a dropped connection, or a new one to another server, starts again."""
+        when, up = self.last_spot.get((kind, tab)), self._up_since.get(tab)
+        if when is None or up is None or not self.clients[tab].connected or when < up:
+            return None
+        return when
+
+    def _on_connected(self, tab: str, on: bool) -> None:
+        if on:
+            self._up_since[tab] = self._now()
+        else:
+            self._up_since.pop(tab, None)
 
     def _hidden(self, kind: str) -> str:
         shown = self.filter.show_rbn if kind == RBN else self.filter.show_cluster
@@ -338,7 +356,7 @@ class SpotFeed(QObject):
         if feed == RBN and source != RBN:
             return
         now = self._now()
-        self.last_spot[source] = (now, feed)
+        self.last_spot[(source, feed)] = now
         if source == RBN:
             if not self._refresh_repeat(source, spot, now):
                 self._rbn_queue.append((spot, now))

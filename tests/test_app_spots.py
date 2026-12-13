@@ -298,6 +298,22 @@ def test_spot_sources_window_connects_logs_in_and_saves(window_factory, node, wa
     assert rbn_light.text() == "RBN: off"  # its spots came through the cluster, now gone
 
 
+def test_a_dropped_cluster_goes_amber_at_once(window_factory, node):  # noqa: F811
+    w = window_factory()
+    f = w.feed.feeds[CLUSTER]
+    f.host, f.port, f.callsign = "127.0.0.1", node.port, "N0CALL"
+    assert w.feed.connect_feed(CLUSTER) is None
+    assert wait_until(lambda: node.received == b"N0CALL\r\n")
+    node.send(b"DX de K1ABC:     14200.0  JA2ABC       59 in CT                     1824Z\r\n")
+    light = w.lights[CLUSTER]
+    assert wait_until(lambda: light.text() == "Cluster: live", 3000)
+    node.hang_up()  # the server goes: Spotator keeps trying
+    assert wait_until(lambda: light.text() == "Cluster: retrying", 3000)
+    assert w.feed.clients[CLUSTER].wanted and "closed the connection; retrying in" in light.toolTip()
+    w.feed.disconnect_feed(CLUSTER)
+    assert wait_until(lambda: light.text() == "Cluster: off", 3000)
+
+
 def test_the_server_list_offers_presets_and_takes_a_typed_host_and_port(window_factory, node, warnings):  # noqa: F811,E501
     w = window_factory()
     w._open_sources()

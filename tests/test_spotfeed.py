@@ -422,7 +422,8 @@ def test_a_light_for_each_kind_of_spot(feed_factory):
     assert feed.light(CLUSTER) == Light(WAITING, "connecting", "Cluster: Connecting to 127.0.0.1:7300…")
     cluster.status = "No answer from 127.0.0.1:7300; retrying in 10 s"
     assert feed.light(CLUSTER) == Light(WAITING, "retrying", "Cluster: No answer from 127.0.0.1:7300; retrying in 10 s.")
-    cluster._connected, cluster.status = True, "Logged in to 127.0.0.1 as N0CALL"
+    cluster._set_connected(True)
+    cluster.status = "Logged in to 127.0.0.1 as N0CALL"
     assert feed.light(CLUSTER) == Light(WAITING, "no spots yet", "Cluster: Logged in to 127.0.0.1 as N0CALL. No spots yet.")
     assert feed.light(RBN).state == OFF
     assert feed.light(RBN).tip.endswith("The Cluster connection isn't bringing RBN spots either.")
@@ -442,12 +443,70 @@ def test_a_light_for_each_kind_of_spot(feed_factory):
     feed.filter.show_cluster = False
     assert feed.light(CLUSTER).tip.endswith(" Cluster spots are hidden on the map (Spot sources → Map).")
 
-    rbn._wanted, rbn._connected, rbn.status = True, True, "Logged in to 127.0.0.1 as N0CALL-2"
+    rbn._wanted = True
+    rbn._set_connected(True)
+    rbn.status = "Logged in to 127.0.0.1 as N0CALL-2"
     light = feed.light(RBN)
-    assert (light.state, light.text) == (WAITING, "quiet")  # its last spot came long ago, through the cluster
+    assert (light.state, light.text) == (WAITING, "no spots yet")  # none on this tab yet
     assert "SET/SKIMMER" in light.tip
     feed._on_spot(RBN, spot("VK2ABC", spotter="W3LPL-#"))
     assert feed.light(RBN).tip == "RBN: live. The last spot came 0 s ago."
+    feed.clock.t += 90
+    feed._on_spot(RBN, spot("ZL1ABC", spotter="W3LPL-#"))
+    feed.clock.t += LIVE_S - 30
+    light = feed.light(RBN)
+    assert (light.state, light.text) == (LIVE, "live")
+    feed.clock.t += 60
+    assert "No RBN spots for 6 min." in feed.light(RBN).tip
     feed._on_spot(CLUSTER, spot("G0ABC"))
-    cluster._wanted = cluster._connected = False  # disconnected: off at once, however recent its last spot
+    cluster._wanted = False
+    cluster._set_connected(False)  # disconnected: off at once, however recent its last spot
     assert feed.light(CLUSTER).state == OFF
+    hang_up(feed)
+
+
+def test_a_dropped_connection_goes_amber_at_once_and_a_new_one_starts_again(feed_factory):
+    feed = feed_factory()
+    cluster, rbn = feed.clients[CLUSTER], feed.clients[RBN]
+    cluster._wanted = True
+    cluster._set_connected(True)
+    cluster.status = "Logged in to 127.0.0.1 as N0CALL"
+    feed._on_spot(CLUSTER, spot("DL1ABC"))
+    feed.clock.t += 10
+    assert feed.light(CLUSTER).state == LIVE
+    # The server closes the connection: still wanted, and retrying.
+    cluster._set_connected(False)
+    cluster.status = "127.0.0.1 closed the connection; retrying in 5 s"
+    assert feed.light(CLUSTER) == Light(WAITING, "retrying", "Cluster: 127.0.0.1 closed the connection; retrying in 5 s.")
+    # Back up: no spots on this connection yet, though the last one came only 40 s ago.
+    feed.clock.t += 30
+    cluster._set_connected(True)
+    cluster.status = "Logged in to 127.0.0.1 as N0CALL"
+    light = feed.light(CLUSTER)
+    assert (light.state, light.text) == (WAITING, "no spots yet")
+    feed._on_spot(CLUSTER, spot("G0ABC"))
+    assert feed.light(CLUSTER).state == LIVE
+
+    # The RBN tab, moved from RBN's own server to a cluster never sent SET/SKIMMER, within 5 minutes.
+    rbn._wanted = True
+    rbn._set_connected(True)
+    feed._on_spot(RBN, spot("VK2ABC", spotter="W3LPL-#"))
+    assert feed.light(RBN).state == LIVE
+    rbn._wanted = False
+    rbn._set_connected(False)
+    assert feed.light(RBN).state == OFF
+    feed.clock.t += 60
+    rbn._wanted = True
+    rbn._set_connected(True)
+    rbn.status = "Logged in to cluster.example.net as N0CALL-2"
+    feed._on_spot(RBN, spot("JA1ABC"))  # a person's spot: the RBN tab keeps only skimmers'
+    light = feed.light(RBN)
+    assert (light.state, light.text) == (WAITING, "no spots yet") and "SET/SKIMMER" in light.tip
+    hang_up(feed)
+
+
+def hang_up(feed: SpotFeed) -> None:
+    """Puts the faked connections down, so shutting down sends nothing on a socket that never opened."""
+    for client in feed.clients.values():
+        client._wanted = False
+        client._set_connected(False)
