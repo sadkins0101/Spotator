@@ -14,13 +14,20 @@ beam sweep it also reads two more that AetherSDR broadcasts to every client:
     rx_smeter:TRX,DBM;          each slice's S-meter, every 200 ms
     active_slice:TRX,LETTER;    the slice focused in AetherSDR (from 26.7.4)
 
+It sends one command, and only when asked: a spot clicked on Spotator's map
+tunes the slice focused in AetherSDR to the spot's frequency (VFO A of that
+receiver; TciServer::handleVfoRequest tunes the slice and confirms):
+
+    vfo:TRX,0,FREQ_HZ;
+
 The parsing here is pure. TciListener runs a websockets client in a thread and
-hands what it hears to Qt as signals; it only listens and never sends a command.
+hands what it hears to Qt as signals.
 """
 
 from __future__ import annotations
 
 import math
+import queue
 import threading
 import time
 from collections.abc import Callable
@@ -158,7 +165,8 @@ class ClickDeduper:
 
 
 class TciListener(QObject):
-    """Stays connected to a TCI server and reports spot clicks and S-meter readings. Sends nothing.
+    """Stays connected to a TCI server and reports spot clicks and S-meter readings.
+    Sends nothing but the tunes asked for with tune().
 
     The socket lives in a worker thread; signals reach Qt receivers queued.
     Each meter reading carries the time it arrived, on `clock`, the same
@@ -181,7 +189,22 @@ class TciListener(QObject):
         self._clock = clock
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._outbox: queue.SimpleQueue[str] | None = None
+        """Commands for the connection that is up now; None while there is none."""
         self.status = "Not connected"
+
+    def tune(self, trx: int, freq_hz: int) -> bool:
+        """Ask AetherSDR to tune receiver trx's slice to freq_hz. False, sending nothing later
+        either, when not connected."""
+        if trx < 0 or freq_hz <= 0:
+            return False
+        with self._lock:
+            box = self._outbox
+        if box is None:
+            return False
+        box.put(f"vfo:{int(trx)},0,{int(freq_hz)};")
+        return True
 
     def start(self, url: str) -> None:
         self.stop()
@@ -192,6 +215,8 @@ class TciListener(QObject):
 
     def stop(self) -> None:
         self._stop.set()
+        with self._lock:
+            self._outbox = None
         # No join: a connect in progress can take seconds to give up, and the GUI
         # must not wait for it. The thread is a daemon and says nothing once stopped.
         self._thread = None
@@ -214,15 +239,26 @@ class TciListener(QObject):
                 with connect(url, open_timeout=self.OPEN_TIMEOUT_S,
                              max_size=self.MAX_MESSAGE_BYTES) as ws:
                     attempt = 0
+                    outbox: queue.SimpleQueue[str] = queue.SimpleQueue()
+                    with self._lock:
+                        if not stop.is_set():
+                            self._outbox = outbox
                     say(f"Listening to {url}")
                     connected(True)
-                    while not stop.is_set():
-                        try:
-                            message = ws.recv(timeout=0.5)
-                        except TimeoutError:
-                            continue
-                        if isinstance(message, str):
-                            self._hand_on(message, deduper, stop)
+                    try:
+                        while not stop.is_set():
+                            while not outbox.empty():
+                                ws.send(outbox.get_nowait())
+                            try:
+                                message = ws.recv(timeout=0.1)
+                            except TimeoutError:
+                                continue
+                            if isinstance(message, str):
+                                self._hand_on(message, deduper, stop)
+                    finally:
+                        with self._lock:
+                            if self._outbox is outbox:
+                                self._outbox = None  # a tune asked for now is dropped, not sent on reconnect
             except (OSError, TimeoutError, WebSocketException, ValueError) as exc:
                 if stop.is_set():
                     break

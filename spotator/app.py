@@ -476,6 +476,13 @@ class SettingsDialog(QDialog):
         form.addRow(self._note("Turn TCI on in AetherSDR: the TCI tile in the applet drawer (the ▼ "
                                "at the right of the applet buttons), or Settings → Autostart TCI. "
                                "Only a click on a spot label in the panadapter reaches TCI."))
+        self.map_tunes = QCheckBox("Spots clicked on Spotator's map tune AetherSDR")
+        self.map_tunes.setChecked(current.map_tunes)
+        form.addRow(self.map_tunes)
+        form.addRow(self._note("The slice focused in AetherSDR goes to the spot's frequency, as a "
+                               "click on a spot in AetherSDR does (its mode stays as it is). It needs "
+                               "AetherSDR 26.7.4 or newer to know which slice is focused; otherwise "
+                               "it tunes the slice of your last spot click in AetherSDR, or slice A."))
         form.addRow(self._heading("Callbooks (QRZ first, then HamQTH)"))
         self.qrz_user = QLineEdit(current.qrz_user)
         self.qrz_password = QLineEdit(settings.get_password("qrz", current.qrz_user))
@@ -604,6 +611,7 @@ class SettingsDialog(QDialog):
             antenna=self.antenna.currentData(),
             beam_deg=self._custom_beam,
             lookup_days=self.keep_days.value(),
+            map_tunes=self.map_tunes.isChecked(),
         )
 
     def feed_colors(self) -> dict[str, str]:
@@ -629,6 +637,10 @@ class MainWindow(QMainWindow):
         self._seq_call: dict[int, str] = {}
         self._box_call: str | None = None
         """The spot whose heading is in the Turn box; None when typed or picked on the map."""
+        self._focused: tuple[int, str] | None = None
+        """The slice focused in AetherSDR (trx, letter), from TCI's active_slice."""
+        self._click_trx: int | None = None
+        """The receiver of the last spot clicked in AetherSDR."""
         self._vnc = None
 
         self.tci = TciListener(self)
@@ -949,6 +961,7 @@ class MainWindow(QMainWindow):
         self.tci.spotClicked.connect(self._on_spot_click)
         self.tci.meterRead.connect(self.sweeper.meter)
         self.tci.activeSlice.connect(self.sweeper.active_slice)
+        self.tci.activeSlice.connect(self._on_active_slice)
         self.sweep_button.clicked.connect(self._open_sweep)
         self.tci.statusChanged.connect(lambda t: self.tci_status.setText(f"TCI: {t}"))
         self.rotator.headingChanged.connect(self._on_heading)
@@ -973,7 +986,7 @@ class MainWindow(QMainWindow):
         self.map.headingPicked.connect(self._on_map_heading)
         self.map.spotPicked.connect(self._on_map_spot)
         # A cluster or RBN mark clicked on the map is a spot click, as in AetherSDR.
-        self.map.clusterSpotPicked.connect(lambda call, hz: self._add_spot(call, hz, clicked=True))
+        self.map.clusterSpotPicked.connect(self._on_map_mark)
         self.feed.marksChanged.connect(self.map.set_cluster_spots)
         self.feed.statusChanged.connect(self.feed_status.setText)
         self.sources_button.clicked.connect(self._open_sources)
@@ -1186,6 +1199,7 @@ class MainWindow(QMainWindow):
         auto-turn on it turns. Its saved answer makes the lookup instant, with no network."""
         entry = self._entries.get(call)
         if entry is not None:
+            self._tune_to(call, entry.freq_hz)
             self._add_spot(call, entry.freq_hz, clicked=True)
 
     def _box_heading(self) -> int | None:
@@ -1222,7 +1236,32 @@ class MainWindow(QMainWindow):
 
     # ── spots ──
     def _on_spot_click(self, click: SpotClick) -> None:
+        if click.trx is not None:
+            self._click_trx = click.trx
         self._add_spot(click.call, click.freq_hz, clicked=True)
+
+    def _on_active_slice(self, trx: int, letter: str) -> None:
+        self._focused = (trx, letter)
+
+    def _on_map_mark(self, call: str, freq_hz: int) -> None:
+        """A cluster or RBN mark clicked on the map: tune AetherSDR to it, then as a spot click."""
+        self._tune_to(call, freq_hz)
+        self._add_spot(call, freq_hz, clicked=True)
+
+    def _tune_to(self, call: str, freq_hz: int | None) -> None:
+        """Tune AetherSDR's focused slice to a spot clicked on the map, if that's on in Settings."""
+        if not self.cfg.map_tunes or not freq_hz:
+            return
+        if self._focused is not None:
+            trx, which = self._focused[0], f"slice {self._focused[1]}"
+        elif self._click_trx is not None:
+            trx, which = self._click_trx, "the slice of your last spot click"
+        else:
+            trx, which = 0, "slice A"
+        if self.tci.tune(trx, freq_hz):
+            self._note(f"Tuned {which} to {freq_hz / 1e6:.3f} MHz for {call}.")
+        else:
+            self._note(f"AetherSDR wasn't tuned to {call}: TCI isn't connected.")
 
     def _manual_lookup(self) -> None:
         call = self.lookup_edit.text().strip().upper()

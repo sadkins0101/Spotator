@@ -94,6 +94,62 @@ def test_a_looked_up_spot_clicked_on_the_map_turns_with_auto_on(rotator_window):
     assert w.recent_row(0)[1] == "G0CALL"  # back to the top, as an AetherSDR click puts it
 
 
+class FakeTune:
+    def __init__(self, connected=True):
+        self.connected = connected
+        self.sent: list[tuple[int, int]] = []
+
+    def __call__(self, trx, hz):
+        if self.connected:
+            self.sent.append((trx, hz))
+        return self.connected
+
+
+def test_a_map_click_tunes_aethersdrs_focused_slice(window_factory, monkeypatch):  # noqa: F811
+    w = window_factory()
+    tune = FakeTune()
+    monkeypatch.setattr(w.tci, "tune", tune)
+    w.map.clusterSpotPicked.emit("G0CALL", 14_025_000)  # nothing known about the slices: slice A
+    assert tune.sent == [(0, 14_025_000)]
+    assert w.turn_note.text() == "Tuned slice A to 14.025 MHz for G0CALL."
+    w._on_spot_click(SpotClick("JA1CALL", 21_074_000, trx=2))  # an AetherSDR click: AetherSDR tuned itself
+    assert tune.sent == [(0, 14_025_000)]
+    w.map.clusterSpotPicked.emit("DL1CALL", 7_030_000)  # the slice of the last AetherSDR click
+    assert tune.sent[-1] == (2, 7_030_000)
+    w.tci.activeSlice.emit(1, "B")  # AetherSDR 26.7.4+ says which slice is focused
+    w.map.clusterSpotPicked.emit("VK2CALL", 14_200_000)
+    assert tune.sent[-1] == (1, 14_200_000)
+    assert wait_until(lambda: not w._entries["G0CALL"].pending)
+    w.map.set_level(4)
+    assert wait_until(lambda: any(s.call == "G0CALL" for s in w.map._spots))
+    map_click(w, "G0CALL")  # a looked-up spot on the map tunes too, to its own frequency
+    assert tune.sent[-1] == (1, 14_025_000)
+
+
+def test_no_tune_when_its_off_and_a_note_when_tci_is_down(window_factory, monkeypatch):  # noqa: F811
+    w = window_factory()
+    tune = FakeTune(connected=False)
+    monkeypatch.setattr(w.tci, "tune", tune)
+    w.map.clusterSpotPicked.emit("G0CALL", 14_025_000)
+    assert w.turn_note.text() == "AetherSDR wasn't tuned to G0CALL: TCI isn't connected."
+    tune.connected = True
+    w.cfg.map_tunes = False
+    w.map.clusterSpotPicked.emit("JA1CALL", 21_074_000)
+    assert tune.sent == []
+    assert w._entries["JA1CALL"].clicked  # still looked up as a spot click
+
+
+def test_the_map_tune_setting_is_saved():
+    from spotator.app import SettingsDialog as Dialog
+
+    cfg = settings.load()
+    assert cfg.map_tunes
+    dialog = Dialog(cfg)
+    dialog.map_tunes.setChecked(False)
+    settings.save(dialog.result_settings())
+    assert not settings.load().map_tunes
+
+
 def test_a_clicked_lookup_is_saved_reused_by_the_map_and_cleared_in_settings(window_factory):  # noqa: F811
     w = window_factory()
     assert w._make_callbook()._cache is w.lookup_cache  # one saved-lookup file for everything

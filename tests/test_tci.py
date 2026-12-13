@@ -144,3 +144,35 @@ def test_listener_reports_meters_with_their_arrival_time_and_sends_nothing():
         finally:
             listener.stop()
             server.shutdown()
+
+
+def test_tune_sends_one_vfo_command_and_nothing_once_disconnected():
+    received: list[str] = []
+
+    def handler(ws):
+        ws.send("protocol:ExpertSDR3,2.0;device:AetherSDR;ready;")
+        try:
+            while True:
+                received.append(ws.recv(timeout=5))
+        except Exception:
+            pass
+
+    with serve(handler, "127.0.0.1", 0) as server:
+        port = server.socket.getsockname()[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        listener = TciListener()
+        states: list[bool] = []
+        listener.connectedChanged.connect(states.append)
+        assert not listener.tune(0, 14_025_000)  # not connected yet: nothing queued for later
+        listener.start(f"ws://127.0.0.1:{port}")
+        try:
+            assert wait_until(lambda: states == [True], 5000)
+            assert listener.tune(1, 14_025_000)
+            assert wait_until(lambda: received == ["vfo:1,0,14025000;"], 3000)
+            assert not listener.tune(-1, 14_025_000) and not listener.tune(0, 0)
+        finally:
+            listener.stop()
+            server.shutdown()
+        assert not listener.tune(0, 7_030_000)
+        wait_until(lambda: False, 300)
+        assert received == ["vfo:1,0,14025000;"]

@@ -68,6 +68,8 @@ class AppSettings:
     """The beam width for a Custom antenna."""
     lookup_days: int = 30
     """How long callbook answers are kept on this computer (lookupcache)."""
+    map_tunes: bool = True
+    """A spot clicked on Spotator's map tunes AetherSDR's focused slice to it, over TCI."""
 
     def beam_width(self) -> int | None:
         return antennas.beam_width(self.antenna, self.beam_deg)
@@ -138,6 +140,7 @@ def load() -> AppSettings:
         antenna=text("antenna/type", d.antenna),
         beam_deg=max(antennas.MIN_DEG, min(antennas.MAX_DEG, number("antenna/beam_deg", d.beam_deg))),
         lookup_days=max(1, min(365, number("callbook/keep_days", d.lookup_days))),
+        map_tunes=text("tci/map_click_tunes", "true").lower() not in ("false", "0"),
     )
 
 
@@ -166,6 +169,7 @@ def save(a: AppSettings) -> None:
     s.setValue("antenna/type", a.antenna)
     s.setValue("antenna/beam_deg", a.beam_deg)
     s.setValue("callbook/keep_days", a.lookup_days)
+    s.setValue("tci/map_click_tunes", "true" if a.map_tunes else "false")
     s.sync()
 
 
