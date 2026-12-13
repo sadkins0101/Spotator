@@ -187,7 +187,13 @@ Each call goes on the map once, at the best position known for it:
 1. **Filled mark:** where a callbook places the station, or a grid square the spot carries (GoCluster's grid column, the DX side of a propagation report such as `EN61<ES>FN31`, or a lone grid in the comment).
 2. **Hollow, dashed mark:** the centre of the call's country, from its prefix ([cty.dat](https://www.country-files.com/)). For a big country that can be a long way off.
 
-While spots are on the map, Spotator looks them up in your callbook for a better position, slowly: one call at a time, at most one every 5 seconds, only calls inside the map's current radius, country-only ones and the newest first. A busy RBN feed sends far more calls than that; most stay where their prefix puts them.
+While spots are on the map, Spotator looks them up in your callbook for a better position, gently, so QRZ and HamQTH aren't pestered:
+
+- **Saved answers first.** Every lookup's answer is kept on this computer, 30 days for a precise position and 7 for anything else, so a call is asked about once a month at most. Saved answers go on the map at once and cost nobody anything. A spot you click uses them too.
+- **Then slowly:** one call at a time, at least 20 seconds apart, only calls inside the map's current radius, country-only ones and the newest first.
+- **Within a budget:** map spots wait once 100 lookups have gone out in the last hour, or 500 in the last day. That counts every lookup, the ones you click included, and survives a restart. A spot you click is always looked up.
+
+**Spot sources → Map** shows how many lookups went out in the last hour and day, and how many answers are saved. **Settings → Spots and callbooks → Clear Saved Lookups** forgets them all. A busy RBN feed sends far more calls than this pace allows; most stay where their prefix puts them until they're saved.
 
 **Click a mark** to treat it like a spot clicked in AetherSDR: Spotator looks the call up in QRZ or HamQTH, shows it under Spot with its heading, and adds it to the history. Press **Turn**, or with *Turn automatically on spot clicks* on, it turns by itself. The heading always comes from the lookup, never from where the mark sits: a mark placed by its country, or a call the callbook can't place precisely, gives no heading and never turns. Hover over a mark to see who spotted it, when, and how its position was found.
 
@@ -197,7 +203,7 @@ While spots are on the map, Spotator looks them up in your callbook for a better
 
 ## Privacy
 
-- **Stored on your computer:** settings in an INI file (`~/.config/spotator/spotator.ini` on macOS and Linux, `%APPDATA%\spotator\spotator.ini` on Windows); passwords in the system keychain (macOS Keychain, Windows Credential Locker, Secret Service on Linux), never in a file; street map tiles in the system's cache folder. Callbook results stay in memory for at most an hour and are never written to disk.
+- **Stored on your computer:** settings in an INI file (`~/.config/spotator/spotator.ini` on macOS and Linux, `%APPDATA%\spotator\spotator.ini` on Windows); passwords in the system keychain (macOS Keychain, Windows Credential Locker, Secret Service on Linux), never in a file; street map tiles, and callbook answers (call, name, place and position; 30 days at most), in the system's cache folder. Clear the answers in Settings → Spots and callbooks.
 - **Sent over the internet:** the callsigns you click or type, with your log-in, to QRZ.com and HamQTH (HTTPS). QRZ's login takes the password as a URL parameter, as QRZ's XML interface specifies; HamQTH's goes in the request body. The street map is on by default: whenever the map shows 120 km or less around home, it fetches tiles from OpenStreetMap's servers, which reveals roughly where home is. Turn it off in Settings → Home and map.
 - **Sent to a DX cluster or RBN,** only once you press Connect or turn on Auto-Connect: your callsign to log in, your startup commands, what you type in the console, and `bye` when disconnecting. The callsigns of spots on the map, when looking them up is on, go to QRZ.com and HamQTH as above. None of this goes to AetherSDR: Spotator still never sends it anything.
 - **Nothing else.** No telemetry, no analytics, no update checks.

@@ -12,6 +12,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from spotator.lookupcache import DAY_S, LookupCache  # noqa: E402
 from spotator.callbook import (  # noqa: E402
     HAMQTH,
     NO_CALLBOOK,
@@ -507,18 +508,31 @@ def test_an_unexpected_error_on_qrz_still_falls_back_to_hamqth():
     assert result.warnings == ("QRZ: its reply could not be read (RecursionError)",)
 
 
-def test_cache_hits_for_found_and_not_found_then_expires():
-    clock = Clock()
-    fetch = FakeFetch(qrz_login(), qrz_record("K2CALL"), qrz_xml(error="Not found: W0NONE"), qrz_record("K2CALL"))
-    book = qrz_only(fetch, clock=clock, cache_s=3600)
+def test_saved_answers_for_found_and_not_found_then_they_expire():
+    wall = Clock()
+    cache = LookupCache(clock=wall)
+    fetch = FakeFetch(qrz_login(), qrz_record("K2CALL"), qrz_xml(error="Not found: W0NONE"),
+                      qrz_xml(error="Not found: W0NONE"), qrz_record("K2CALL"))
+    book = qrz_only(fetch, cache=cache)
     first = book.lookup("K2CALL")
-    assert book.lookup("k2call") is first
+    assert book.lookup("k2call") == first and book.peek("K2CALL") == first
     missing = book.lookup("W0NONE")
-    assert book.lookup("W0NONE") is missing
-    assert len(fetch.requests) == 3
-    clock.t += 3601
+    assert book.lookup("W0NONE") == missing
+    assert len(fetch.requests) == 3 and cache.questions_since(60) == 2  # one per call, not per request
+    wall.t += 8 * DAY_S  # a "not found" is asked again after a week
+    book.lookup("W0NONE")
     book.lookup("K2CALL")
     assert len(fetch.requests) == 4
+    wall.t += 23 * DAY_S  # a precise position, after a month
+    assert book.peek("K2CALL") is None
+    book.lookup("K2CALL")
+    assert len(fetch.requests) == 5
+
+
+def test_nothing_is_peeked_without_a_callbook_or_a_callsign():
+    book = Callbook(None, None)
+    assert book.peek("K2CALL") is None
+    assert qrz_only(FakeFetch()).peek("not a call") is None
 
 
 def test_network_and_auth_failures_are_not_cached():

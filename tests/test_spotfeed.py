@@ -11,7 +11,18 @@ from spotator import geo, sources
 from spotator.callbook import NO_CALLBOOK, Location, LookupResult
 from spotator.dxspot import parse_spot_line
 from spotator.sources import CLUSTER, RBN
-from spotator.spotfeed import CALLBOOK, GRID, PREFIX, SpotFeed, position_from_spot, spot_grid
+from spotator.lookupcache import DAY_S
+from spotator.spotfeed import (
+    CALLBOOK,
+    GRID,
+    PREFIX,
+    REFINE_GAP_S,
+    REFINE_PER_DAY,
+    REFINE_PER_HOUR,
+    SpotFeed,
+    position_from_spot,
+    spot_grid,
+)
 from test_cluster import FakeNode
 
 HOME = geo.grid_to_latlon("FN31pr")
@@ -33,6 +44,11 @@ class FakeRunner(QObject):
     def __init__(self) -> None:
         super().__init__()
         self.asked: list[str] = []
+        self.saved: dict[str, LookupResult] = {}
+        """Answers the callbook has saved: peek() gives them without a lookup."""
+
+    def peek(self, call: str) -> LookupResult | None:
+        return self.saved.get(call)
 
     def submit(self, call: str) -> int:
         self.asked.append(call)
@@ -242,13 +258,67 @@ def test_lookups_go_one_at_a_time_rough_ones_and_newest_first(feed_factory):
     feed.runner.answer("DL1ABC", 52.5, 13.4)
     assert feed.positions["DL1ABC"].precision == CALLBOOK
     assert not feed.marks()[1].approx
+    feed.clock.t += REFINE_GAP_S
     feed._refine_one()
     feed.runner.answer("JA1ABC")  # no location: stays rough, never asked again
+    feed.clock.t += REFINE_GAP_S
     feed._refine_one()
     feed.runner.answer("K1ABC", 42.0, -71.0)
+    feed.clock.t += REFINE_GAP_S
     feed._refine_one()
     assert feed.runner.asked == ["DL1ABC", "JA1ABC", "K1ABC"]
     assert feed.positions["JA1ABC"].precision == PREFIX
+
+
+def test_map_lookups_keep_their_distance(feed_factory):
+    feed = feed_factory()
+    for call in ("JA1ABC", "DL1ABC"):
+        feed.add(CLUSTER, spot(call), feed.clock.t)
+    feed._refine_one()
+    feed.runner.answer(feed.runner.asked[0])
+    feed.clock.t += REFINE_GAP_S - 1
+    feed._refine_one()
+    assert len(feed.runner.asked) == 1 and feed.waiting_for() == "the next in 1 s"
+    feed.clock.t += 1
+    feed._refine_one()
+    assert len(feed.runner.asked) == 2
+
+
+@pytest.mark.parametrize("window, cap", [(3600, REFINE_PER_HOUR), (DAY_S, REFINE_PER_DAY)])
+def test_map_lookups_stop_at_the_hours_and_the_days_budget(feed_factory, window, cap):
+    feed = feed_factory()
+    feed.add(CLUSTER, spot("JA1ABC"), feed.clock.t)
+    feed.filter.max_age_min = 3 * 24 * 60
+    # Every lookup counts, clicked ones too, from this run or an earlier one.
+    for i in range(cap):
+        feed.clock.t = 1_000_000.0 - window + 60 + i * ((window - 120) / cap)
+        feed._cache.note_question()
+    feed.clock.t = 1_000_000.0
+    feed._refine_one()
+    assert feed.runner.asked == []
+    assert f"Map lookups are waiting: {cap} lookups in the last" in feed.lookup_status()
+    assert "Spots you click are always looked up" in feed.lookup_status()
+    feed.clock.t += 61  # the oldest falls out of the window
+    feed._refine_one()
+    assert feed.runner.asked == ["JA1ABC"]
+
+
+def test_saved_answers_go_on_the_map_at_once_without_a_lookup(feed_factory):
+    feed = feed_factory()
+    calls = [f"JA{i}ABC" for i in range(1, 9)]
+    for call in calls:
+        feed.add(CLUSTER, spot(call), feed.clock.t)
+        feed.runner.saved[call] = LookupResult(call, Location(35.0, 139.0, "QRZ", "grid PM95", "PM95"), ())
+    feed.runner.saved["JA5ABC"] = LookupResult("JA5ABC", None, ("QRZ gives only the country.",))
+    feed._refine_one()
+    assert feed.runner.asked == []  # nobody was asked
+    assert feed._cache.questions_since(3600) == 0
+    assert all(feed.positions[c].precision == CALLBOOK for c in calls if c != "JA5ABC")
+    assert feed.positions["JA5ABC"].precision == PREFIX
+    feed.runner.saved.clear()
+    feed.add(CLUSTER, spot("DL1ABC"), feed.clock.t)
+    feed._refine_one()
+    assert feed.runner.asked == ["DL1ABC"]  # only the one with nothing saved
 
 
 def test_only_spots_inside_the_map_are_looked_up(feed_factory):

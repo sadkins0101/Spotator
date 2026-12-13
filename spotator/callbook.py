@@ -35,11 +35,15 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import certifi
 from PySide6.QtCore import QObject, Qt, Signal
 
 from .geo import GridError, grid_to_latlon, normalize_grid
+
+if TYPE_CHECKING:
+    from .lookupcache import LookupCache
 
 QRZ_URL = "https://xmldata.qrz.com/xml/current/"
 HAMQTH_LOGIN_URL = "https://www.hamqth.com/api/v2/login"
@@ -385,15 +389,19 @@ class Callbook:
         fetch: Fetch = default_fetch,
         clock: Callable[[], float] = time.monotonic,
         agent: str = "Spotator/0.1",
-        cache_s: float = 3600.0,
+        cache: LookupCache | None = None,
     ) -> None:
+        """cache: answers saved between runs (lookupcache); None keeps them in memory only."""
+        from .lookupcache import LookupCache  # it needs this module's result types
+
         self._qrz = qrz if qrz and qrz.username and qrz.password else None
         self._hamqth = hamqth if hamqth and hamqth.username and hamqth.password else None
         self._fetch = fetch
         self._clock = clock
         self._agent = agent
-        self._cache_s = cache_s
-        self._cache: dict[str, tuple[float, LookupResult]] = {}
+        self._cache = cache if cache is not None else LookupCache()
+        self._books = "+".join(name for name, on in ((QRZ, self._qrz), (HAMQTH, self._hamqth)) if on)
+        """Which callbooks answer: a saved "no position" counts only from the same ones."""
         self._qrz_key = ""
         self._token = ""
         self._token_until = float("-inf")
@@ -401,7 +409,7 @@ class Callbook:
     def __repr__(self) -> str:
         return (
             f"Callbook(qrz={'on' if self._qrz else 'off'}, "
-            f"hamqth={'on' if self._hamqth else 'off'}, cached={len(self._cache)})"
+            f"hamqth={'on' if self._hamqth else 'off'}, cached={self._cache.count()})"
         )
 
     # Public
@@ -413,10 +421,10 @@ class Callbook:
         if not self._qrz and not self._hamqth:
             return LookupResult(asked, None, (NO_CALLBOOK,))
 
-        now = self._clock()
-        cached = self._cache.get(asked)
-        if cached and now < cached[0]:
-            return cached[1]
+        cached = self._cache.get(asked, self._books)
+        if cached is not None:
+            return cached
+        self._cache.note_question()
 
         warnings: list[str] = []
         coarse: Location | None = None
@@ -450,8 +458,15 @@ class Callbook:
 
         result = LookupResult(asked, location, tuple(warnings), None if location else coarse, station)
         if location or sure:
-            self._cache[asked] = (self._clock() + self._cache_s, result)
+            self._cache.put(asked, self._books, result)
         return result
+
+    def peek(self, call: str) -> LookupResult | None:
+        """A saved answer for the call, without asking anyone; None if there's none."""
+        asked = call.strip().upper()
+        if not is_callsign(asked) or not self._books:
+            return None
+        return self._cache.get(asked, self._books)
 
     # QRZ
 
@@ -596,6 +611,10 @@ class LookupRunner(QObject):
 
     def set_callbook(self, callbook: Callbook) -> None:
         self._callbook = callbook
+
+    def peek(self, call: str) -> LookupResult | None:
+        """A saved answer, at once and without the network; None if a lookup is needed."""
+        return self._callbook.peek(call)
 
     def submit(self, call: str) -> int:
         self._seq += 1

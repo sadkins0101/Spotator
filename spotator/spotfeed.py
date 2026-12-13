@@ -14,9 +14,13 @@ click, as in AetherSDR: the main window looks the call up, and only the
 callbook's answer gives a heading (and, with auto-turn on, turns).
 
 Busy feeds send hundreds of spots a minute, so: repeats of a call on a band
-within a minute only refresh it; RBN spots are taken at its rate limit; the
-callbook is asked about one call at a time, at most one every REFINE_GAP_MS,
-and only about calls shown inside the map's current radius, newest first.
+within a minute only refresh it; RBN spots are taken at its rate limit; and
+the callbook is asked gently. Saved answers (lookupcache) are used at once and
+cost nobody anything. Otherwise only calls shown inside the map's current
+radius are asked about, country-only and newest first, one at a time, at least
+REFINE_GAP_S apart, and only while all lookups together (clicked ones too, this
+run or an earlier one) stay under REFINE_PER_HOUR and REFINE_PER_DAY. A spot
+the user clicks is always looked up.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from . import cty, geo
 from .callbook import NO_CALLBOOK, LookupResult, LookupRunner
+from .lookupcache import DAY_S, LookupCache
 from .cluster import ClusterClient, accepts
 from .dxspot import DxSpot
 from .sources import (
@@ -52,8 +57,15 @@ PREFIX = "prefix"
 REPEAT_S = 60.0
 """A call heard again on the same band within this long only refreshes its time."""
 RBN_QUEUE_MAX = 2000
-REFINE_GAP_MS = 5000
-"""At most one callbook lookup for map spots this often."""
+REFINE_TICK_MS = 1000
+REFINE_GAP_S = 20.0
+"""At least this long between callbook questions for map spots."""
+REFINE_PER_HOUR = 100
+REFINE_PER_DAY = 500
+"""Map spots wait while this many callbook questions (all lookups, clicked ones too)
+went out in the last hour, or day."""
+SAVED_PER_TICK = 200
+"""Saved answers checked per tick, so a full map never stalls the window."""
 REFINE_IDLE_S = 60.0
 """After a reply saying no callbook is set up, wait this long before asking again."""
 MAX_MARKS = 600
@@ -151,10 +163,13 @@ class SpotFeed(QObject):
     """One line for the main window: what each feed is doing, "" when both are off."""
 
     def __init__(self, runner: LookupRunner, view: Callable[[], tuple[tuple[float, float] | None, float]],
-                 parent: QObject | None = None, clock: Callable[[], float] = time.time) -> None:
-        """view() gives (home (lat, lon) or None, map radius km), for choosing what to look up."""
+                 parent: QObject | None = None, clock: Callable[[], float] = time.time,
+                 cache: LookupCache | None = None) -> None:
+        """view() gives (home (lat, lon) or None, map radius km), for choosing what to look up.
+        cache: the callbook's saved answers, whose log of questions paces these lookups."""
         super().__init__(parent)
         self._runner = runner
+        self._cache = cache if cache is not None else LookupCache(clock=clock)
         self._view = view
         self._now = clock
         self.feeds: dict[str, FeedSettings] = {f: load_feed(f) for f in FEEDS}
@@ -171,6 +186,9 @@ class SpotFeed(QObject):
         self.spots: dict[str, FeedSpot] = {}
         self.positions: dict[str, Position] = {}
         self._asked: set[str] = set()
+        self._unsaved: set[str] = set()
+        """Calls with no saved answer when last checked: these need the network."""
+        self._last_question = float("-inf")
         self._pending: dict[int, str] = {}
         self._rbn_queue: deque[tuple[DxSpot, float]] = deque(maxlen=RBN_QUEUE_MAX)
         self._refine_paused_until = 0.0
@@ -184,7 +202,7 @@ class SpotFeed(QObject):
         self._publish.timeout.connect(self._tick)
         self._publish.start()
         self._refine = QTimer(self)
-        self._refine.setInterval(REFINE_GAP_MS)
+        self._refine.setInterval(REFINE_TICK_MS)
         self._refine.timeout.connect(self._refine_one)
         self._refine.start()
         runner.finished.connect(self._on_lookup)
@@ -357,28 +375,68 @@ class SpotFeed(QObject):
     def _refine_one(self) -> None:
         if not self.filter.refine or self._pending or self._now() < self._refine_paused_until:
             return
-        candidates = self._candidates()
-        if not candidates:
-            return
-        call = candidates[0]
-        self._asked.add(call)
-        self._pending[self._runner.submit(call)] = call
+        need_network = []
+        checked = 0
+        for call in self._candidates():
+            if call not in self._unsaved and checked < SAVED_PER_TICK:
+                checked += 1
+                saved = self._runner.peek(call)
+                if saved is not None:
+                    self._asked.add(call)
+                    self._take(call, saved)
+                    continue
+                self._unsaved.add(call)
+            if call in self._unsaved:
+                need_network.append(call)
+        if need_network and self.waiting_for() is None:
+            call = need_network[0]
+            self._asked.add(call)
+            self._last_question = self._now()
+            self._pending[self._runner.submit(call)] = call
+
+    def waiting_for(self) -> str | None:
+        """Why the next map lookup must wait, or None if it may go now."""
+        gap = self._last_question + REFINE_GAP_S - self._now()
+        if gap > 0:
+            return f"the next in {gap:.0f} s"
+        if self._cache.questions_since(3600) >= REFINE_PER_HOUR:
+            return f"{REFINE_PER_HOUR} lookups in the last hour"
+        if self._cache.questions_since(DAY_S) >= REFINE_PER_DAY:
+            return f"{REFINE_PER_DAY} lookups in the last day"
+        return None
+
+    def lookup_status(self) -> str:
+        """For the Map tab: how hard the callbooks have been asked, and what's saved."""
+        hour, day = self._cache.questions_since(3600), self._cache.questions_since(DAY_S)
+        text = (f"Callbook lookups, all kinds: {hour} in the last hour (map spots stop at "
+                f"{REFINE_PER_HOUR}), {day} in the last day (stop at {REFINE_PER_DAY}). "
+                f"{self._cache.count():,} answers saved.")
+        why = self.waiting_for()
+        if why and not why.startswith("the next"):
+            text += f" Map lookups are waiting: {why}. Spots you click are always looked up."
+        return text + (f" {self._cache.problem}" if self._cache.problem else "")
 
     def _on_lookup(self, seq: int, result: LookupResult) -> None:
         call = self._pending.pop(seq, None)
         if call is None:
             return  # a lookup the main window asked for
+        self._unsaved.discard(call)
+        if NO_CALLBOOK in result.warnings:
+            self._asked.discard(call)
+            self._refine_paused_until = self._now() + REFINE_IDLE_S
+            return
+        self._take(call, result)
+
+    def _take(self, call: str, result: LookupResult) -> None:
         if result.location is not None:
             loc = result.location
             self.positions[call] = Position(loc.lat, loc.lon, CALLBOOK, f"{loc.source}, {loc.basis}")
             self._dirty = True
-        elif NO_CALLBOOK in result.warnings:
-            self._asked.discard(call)
-            self._refine_paused_until = self._now() + REFINE_IDLE_S
 
     def forget_lookups(self) -> None:
         """After the callbook settings change: calls not found before may be found now."""
         self._asked.clear()
+        self._unsaved.clear()
         self._refine_paused_until = 0.0
 
 

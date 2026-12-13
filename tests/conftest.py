@@ -3,9 +3,9 @@
 
 - One QApplication for the whole run, made before any test module asks for a
   QCoreApplication (widgets need the full one).
-- Settings go to a temporary INI folder, map tiles to a temporary cache and
-  passwords to an in-memory keyring, so tests never read or write the user's
-  real settings, cache or keychain.
+- Settings go to a temporary INI folder, map tiles and saved lookups to a
+  temporary cache, and passwords to an in-memory keyring, so tests never read
+  or write the user's real settings, cache or keychain.
 """
 
 from __future__ import annotations
@@ -32,6 +32,11 @@ from spotator import tiles  # noqa: E402
 
 tiles.CACHE_DIR = tempfile.mkdtemp(prefix="spotator-tiles-")
 atexit.register(shutil.rmtree, tiles.CACHE_DIR, True)
+
+from spotator import lookupcache  # noqa: E402
+
+lookupcache.CACHE_DIR = tempfile.mkdtemp(prefix="spotator-lookups-")
+atexit.register(shutil.rmtree, lookupcache.CACHE_DIR, True)
 
 
 class MemoryKeyring(KeyringBackend):
@@ -60,6 +65,7 @@ def _clean_settings():
 
     settings.store().clear()
     keyring.get_keyring().store.clear()  # type: ignore[attr-defined]
+    lookupcache.default_path().unlink(missing_ok=True)  # each test starts with nothing saved
     yield
     settings.store().clear()
 

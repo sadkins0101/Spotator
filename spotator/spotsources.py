@@ -13,7 +13,7 @@ Changes take effect at once, as in AetherSDR's SpotHub; there is no OK button.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -38,7 +38,8 @@ from PySide6.QtWidgets import (
 
 from . import sources
 from .sources import CLUSTER, RBN, FeedSettings
-from .spotfeed import REFINE_GAP_MS, SpotFeed
+from .lookupcache import FOUND_DAYS, OTHER_DAYS
+from .spotfeed import REFINE_GAP_S, REFINE_PER_DAY, REFINE_PER_HOUR, SpotFeed
 
 NOTE_STYLE = "QLabel { color: #9aa4b2; }"
 STARTUP_HELP = (
@@ -424,11 +425,22 @@ class MapTab(QWidget):
         age_row.addStretch(1)
         layout.addLayout(age_row)
 
-        self.refine = QCheckBox(
-            f"Look up spots shown on the map in the callbook for a better position "
-            f"(one call at a time, at most one every {REFINE_GAP_MS // 1000} s)")
+        self.refine = QCheckBox("Look up spots shown on the map in the callbook for a better position")
         self.refine.setChecked(f.refine)
         layout.addWidget(self.refine)
+        layout.addWidget(_note(
+            f"Gently: saved answers first (kept {FOUND_DAYS} days, or {OTHER_DAYS} for a call with no "
+            f"precise position), then one call at a time, at least {REFINE_GAP_S:.0f} s apart, and "
+            f"none while all lookups together, clicked ones too, have reached {REFINE_PER_HOUR} in "
+            f"the last hour or {REFINE_PER_DAY} in the last day. Spots you click are always looked up."))
+        self.lookups = QLabel()
+        self.lookups.setWordWrap(True)
+        self.lookups.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.lookups)
+        self._lookups_timer = QTimer(self)
+        self._lookups_timer.timeout.connect(self._show_lookups)
+        self._lookups_timer.start(2000)
+        self._show_lookups()
 
         clear = QPushButton("Clear Spots from the Map")
         clear.setAutoDefault(False)
@@ -442,13 +454,17 @@ class MapTab(QWidget):
             "A filled mark sits where a callbook or the spot's own grid square places the station. "
             "A hollow, dashed mark sits at the centre of the call's country (from its prefix), "
             "which can be a long way off. Spots fade over the time set in Settings → Display.\n\n"
-            "None of these turn the rotator. Click a mark to look the call up; only a callbook "
-            "position gives a heading."))
+            "Click a mark to look the call up, as for a spot clicked in AetherSDR. The heading comes "
+            "from the callbook, never from where the mark sits."))
         layout.addStretch(1)
 
         for box in (self.show_cluster, self.show_rbn, self.refine):
             box.toggled.connect(self._changed)
         self.max_age.valueChanged.connect(self._changed)
+
+    def _show_lookups(self) -> None:
+        if self.isVisible() or not self.lookups.text():
+            self.lookups.setText(self.feed.lookup_status())
 
     def _changed(self, *_args: object) -> None:
         f = self.feed.filter

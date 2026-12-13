@@ -61,10 +61,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__, antennas, geo, macos, rotators, settings, sources, themes
+from . import __version__, antennas, geo, lookupcache, macos, rotators, settings, sources, themes
 from .rotator_link import RotatorLink
 from .callbook import Callbook, Credentials, LookupResult, LookupRunner, is_callsign
 from .hotkey import IS_MAC, HotkeyError, TurnHotkey, mac_combo
+from .lookupcache import LookupCache
 from .mapview import MapView, SpotMark
 from .settings import KM_PER_MILE, LEVEL_NAMES, AppSettings
 from .spotfeed import SpotFeed
@@ -194,11 +195,13 @@ class SettingsDialog(QDialog):
     """Settings in tabs, so the dialog fits a laptop screen."""
 
     def __init__(self, current: AppSettings, parent: QWidget | None = None,
-                 feed_colors: dict[str, str] | None = None) -> None:
-        """feed_colors: the cluster and RBN spot colours, which live with the spot sources."""
+                 feed_colors: dict[str, str] | None = None, cache: LookupCache | None = None) -> None:
+        """feed_colors: the cluster and RBN spot colours, which live with the spot sources.
+        cache: the saved lookups, to show and clear."""
         super().__init__(parent)
         self.setWindowTitle(f"{APP_NAME} settings")
         self._current = current
+        self._lookup_cache = cache
         self._feed_colors = dict(feed_colors or {})
         self._units = current.units
         layout = QVBoxLayout(self)
@@ -486,7 +489,33 @@ class SettingsDialog(QDialog):
         form.addRow("HamQTH password:", self.hamqth_password)
         form.addRow(self._note("QRZ lookups need a QRZ XML subscription; HamQTH is free. "
                                "Passwords are kept in the system keychain."))
+        if self._lookup_cache is not None:
+            row = QHBoxLayout()
+            self.saved_lookups = QLabel()
+            self.clear_lookups = QPushButton("Clear Saved Lookups")
+            self.clear_lookups.setAutoDefault(False)
+            self.clear_lookups.clicked.connect(self._clear_lookups)
+            row.addWidget(self.saved_lookups)
+            row.addStretch(1)
+            row.addWidget(self.clear_lookups)
+            form.addRow("Saved lookups:", row)
+            form.addRow(self._note(
+                f"Answers are kept on this computer so a call isn't asked about again: {lookupcache.FOUND_DAYS} "
+                f"days for a precise position, {lookupcache.OTHER_DAYS} for anything else. Clear them to ask "
+                "afresh, after a station updates its record, say."))
+            self._show_saved_lookups()
         return page
+
+    def _show_saved_lookups(self) -> None:
+        assert self._lookup_cache is not None
+        n = self._lookup_cache.count()
+        self.saved_lookups.setText(f"{n:,} call{'' if n == 1 else 's'}")
+        self.clear_lookups.setEnabled(n > 0)
+
+    def _clear_lookups(self) -> None:
+        assert self._lookup_cache is not None
+        self._lookup_cache.clear()
+        self._show_saved_lookups()
 
     @staticmethod
     def _note(text: str) -> QLabel:
@@ -598,11 +627,12 @@ class MainWindow(QMainWindow):
         self.rotator = RotatorLink(self)
         self.sweeper = Sweeper(self.rotator, self)
         self._sweep_window: SweepWindow | None = None
+        self.lookup_cache = LookupCache(lookupcache.default_path())
         self.runner = LookupRunner(self._make_callbook(), self)
         self.tiles = TileCache(self)
         self.map = MapView(self.tiles)
         self.hotkey = TurnHotkey(self)
-        self.feed = SpotFeed(self.runner, self._map_view, self)
+        self.feed = SpotFeed(self.runner, self._map_view, self, cache=self.lookup_cache)
         self._sources = None
 
         self._build_ui()
@@ -954,7 +984,7 @@ class MainWindow(QMainWindow):
         if self.cfg.hamqth_user:
             pw = settings.get_password("hamqth", self.cfg.hamqth_user)
             hamqth = Credentials(self.cfg.hamqth_user, pw) if pw else None
-        return Callbook(qrz, hamqth, agent=f"{APP_NAME}/{__version__}")
+        return Callbook(qrz, hamqth, agent=f"{APP_NAME}/{__version__}", cache=self.lookup_cache)
 
     def _apply_settings(self, first: bool = False, old: AppSettings | None = None) -> None:
         c = self.cfg
@@ -1000,7 +1030,8 @@ class MainWindow(QMainWindow):
             self._show(self._selected, refill=self._box_call == self._selected)
 
     def _open_settings(self) -> None:
-        dialog = SettingsDialog(self.cfg, self, {name: f.color for name, f in self.feed.feeds.items()})
+        dialog = SettingsDialog(self.cfg, self, {name: f.color for name, f in self.feed.feeds.items()},
+                                self.lookup_cache)
         # Off while the dialog is open: pressing the current hotkey there records it.
         self.hotkey.clear()
         try:

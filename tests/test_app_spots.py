@@ -12,10 +12,11 @@ from test_app import fake_qrz, moves, rotator_window, window_factory  # noqa: F4
 from test_cluster import FakeNode
 
 from spotator import settings, sources, spotsources
-from spotator.app import MainWindow
+from spotator.app import MainWindow, SettingsDialog
 from spotator.callbook import Callbook, Credentials
 from spotator.dxspot import parse_spot_line
 from spotator.sources import CLUSTER, RBN
+from spotator.tci import SpotClick
 
 SPOT = "DX de W3LPL-#:   14025.0  JA1ABC       CW    22 dB  25 WPM  CQ      1824Z"
 
@@ -61,6 +62,38 @@ def test_a_cluster_mark_clicked_waits_for_turn_when_auto_is_off(rotator_window):
     assert not moves(sim)
     w.turn_button.click()
     assert wait_until(lambda: "M052" in sim.commands(), 3000)
+
+
+def test_a_clicked_lookup_is_saved_reused_by_the_map_and_cleared_in_settings(window_factory):  # noqa: F811
+    w = window_factory()
+    assert w._make_callbook()._cache is w.lookup_cache  # one saved-lookup file for everything
+    asked = []
+
+    def counting_qrz(method, url, headers, body, timeout):
+        asked.append(url)
+        return fake_qrz(method, url, headers, body, timeout)
+
+    w.runner.set_callbook(Callbook(Credentials("me", "pw"), None, fetch=counting_qrz, cache=w.lookup_cache))
+    w._on_spot_click(SpotClick("G0CALL", 14_074_000))
+    assert wait_until(lambda: w.heading_box.text() == "52")
+    first = len(asked)
+    assert w.lookup_cache.count() == 1 and w.lookup_cache.questions_since(60) == 1
+    w._on_spot_click(SpotClick("JA1CALL", 21_074_000))
+    w._on_spot_click(SpotClick("G0CALL", 14_074_000))  # again: answered from what was saved
+    assert wait_until(lambda: w.heading_box.text() == "52" and not w._entries["G0CALL"].pending)
+    assert w.lookup_cache.questions_since(60) == 2 and len(asked) == first + 1  # only JA1CALL went out
+
+    w.map.set_level(4)  # World: the spot is on the map
+    w.feed.add(CLUSTER, parse_spot_line(SPOT.replace("JA1ABC", "G0CALL")), w.feed._now())
+    w.feed._refine_one()
+    assert w.feed.positions["G0CALL"].precision == "callbook" and not w.feed._pending
+    assert "2 in the last hour" in w.feed.lookup_status() and "2 answers saved" in w.feed.lookup_status()
+
+    dialog = SettingsDialog(w.cfg, w, None, w.lookup_cache)
+    assert dialog.saved_lookups.text() == "2 calls" and dialog.clear_lookups.isEnabled()
+    dialog.clear_lookups.click()
+    assert w.lookup_cache.count() == 0 and dialog.saved_lookups.text() == "0 calls"
+    assert not dialog.clear_lookups.isEnabled()
 
 
 def test_feed_marks_reach_the_map(window_factory):  # noqa: F811
