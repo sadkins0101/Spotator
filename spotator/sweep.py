@@ -193,6 +193,8 @@ class Pass:
     """How long at rest on arrival ends it; None for REST_S."""
     reference: bool = False
     """The turn to the reported heading: the signal is read there, at rest, for REFERENCE_S."""
+    travel: float | None = None
+    """An any-way turn's expected length, when the side of the overlap is known (for the estimate)."""
 
     @property
     def end(self) -> int:
@@ -259,7 +261,7 @@ class Plan:
         at = self.start_heading
         for p in self.passes:
             if p.direction == ANY_WAY:
-                length = circular_distance(at, p.end)
+                length = p.travel if p.travel is not None else circular_distance(at, p.end)
             else:
                 length = pass_length(at, p)
             total += TURN_OVERHEAD_S + length / CRUISE_DEG_S + (p.settle_s or REST_S)
@@ -443,11 +445,13 @@ def plan_sector(heading: int, half_width: int, centre: int | None = None,
     found = candidates if candidates is not None else positions(heading, stop=stop)
     if turn_first:
         name = f" ({reference_name})" if reference_name else ""
-        turn = Pass(ANY_WAY, (middle,), False, f"Turning to the reported heading {middle:03d}°{name}",
-                    settle_s=SETTLE_S, reference=True)
         # A plain turn: the controller goes to the nearest position that reads as the centre.
-        there = sorted({min(positions(middle, limit=RANGE_DEG, stop=stop), key=lambda c, m=m: abs(c - m))
-                        for m in (found or positions(heading, stop=stop))})
+        starts = found or positions(heading, stop=stop)
+        ends = [min(positions(middle, limit=RANGE_DEG, stop=stop), key=lambda c, m=m: abs(c - m)) for m in starts]
+        travel = sum(abs(e - m) for e, m in zip(ends, starts, strict=True)) / len(starts)
+        turn = Pass(ANY_WAY, (middle,), False, f"Turning to the reported heading {middle:03d}°{name}",
+                    settle_s=SETTLE_S, reference=True, travel=travel)
+        there = sorted(set(ends))
         passes = (turn,) + plan_work(middle, there, arcs, _all_work(arcs), stop)
     else:
         passes = plan_work(heading, found, arcs, _all_work(arcs), stop)

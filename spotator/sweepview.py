@@ -32,7 +32,8 @@ RANGE_DB = 30.0
 """The plot's depth below the strongest reading."""
 HINT = ("Tune a slice to a steady carrier, such as a beacon or a broadcast station, and leave it alone "
         "while the sweep runs. A strong signal off the back shows up as a second lobe. Stop or Esc "
-        "stops the rotator; while a sweep runs, spot clicks don't turn it.")
+        "stops the rotator. While a sweep runs, spot clicks don't turn it, unless each clicked spot is swept: "
+        "then the latest click's sweep takes over.")
 
 
 NO_METER = "No S-meter readings yet"
@@ -246,8 +247,8 @@ class SweepWindow(QDialog):
         group.addButton(self.circle_radio)
         (self.circle_radio if store.value("sweep/mode", "sector") == "circle" else self.sector_radio).setChecked(True)
         self.around_box = QComboBox()
-        self.around_box.addItem("the reported heading", AROUND_REPORTED)
-        self.around_box.addItem("the antenna's heading", AROUND_ANTENNA)
+        self.around_box.addItem("reported", AROUND_REPORTED)
+        self.around_box.addItem("the antenna", AROUND_ANTENNA)
         self.around_box.setToolTip("The reported heading is the one in the Turn box: a spot's great-circle "
                                    "heading from the callbook. Sweeping around it shows whether your "
                                    "installation does better a little to one side.")
@@ -268,8 +269,7 @@ class SweepWindow(QDialog):
         self.on_click_note = WrappedLabel("")
         self.on_click_note.setStyleSheet("QLabel { color: #9aa4b2; }")
         layout.addWidget(self.on_click_note)
-        self.preview = QLabel("")
-        self.preview.setTextFormat(Qt.TextFormat.PlainText)
+        self.preview = WrappedLabel("")
         layout.addWidget(self.preview)
 
         self.plot = PolarPlot()
@@ -462,13 +462,13 @@ class SweepWindow(QDialog):
     def _label_around(self) -> None:
         reported = self._reported()
         if reported is None:
-            text = "the reported heading (the Turn box is empty)"
+            text = "reported (Turn box empty)"
         else:
-            text = f"the reported heading, {reported[0]:03d}°" + (f" ({reported[1]})" if reported[1] else "")
+            text = f"reported {reported[0]:03d}°" + (f" ({reported[1]})" if reported[1] else "")
         if self.around_box.itemText(0) != text:
             self.around_box.setItemText(0, text)
         heading = self.link.heading
-        text = "the antenna's heading" + (f", {heading:03d}°" if heading is not None else "")
+        text = "the antenna" + (f", {heading:03d}°" if heading is not None else "")
         if self.around_box.itemText(1) != text:
             self.around_box.setItemText(1, text)
 

@@ -112,3 +112,54 @@ def test_sweep_settings_are_remembered():
     assert settings.store().value("sweep/mode") == "circle"
     w2 = SweepWindow(Sweeper(link), link)
     assert w2.width_spin.value() == 70 and w2.circle_radio.isChecked()
+
+
+def test_the_sector_centres_on_the_reported_heading():
+    from spotator import settings
+
+    link = RotatorLink()
+    reported = [(274, "WC6H")]
+    w = SweepWindow(Sweeper(link, clock=Clock()), link, reported=lambda: reported[0])
+    w.show()
+    link.connected, link.heading = True, 210
+    w.sector_radio.setChecked(True)
+    w.width_spin.setValue(45)
+    w._refresh()
+    assert w.around_box.itemText(0) == "reported 274° (WC6H)"
+    assert w.around_box.itemText(1) == "the antenna, 210°"
+    assert w.preview.text().startswith(
+        "Turn to the reported 274° (WC6H), then sector 229°–319° (±45° around it): about ")
+    plan = w.plan()
+    assert plan.turns_first and plan.reference == 274 and plan.reference_name == "WC6H"
+
+    w.around_box.setCurrentIndex(1)
+    w.around_box.activated.emit(1)
+    assert w.preview.text().startswith("Sector 165°–255° (±45° around 210°): about ")
+    assert settings.store().value("sweep/around") == "antenna"
+    assert w.plan().reference == 274 and not w.plan().turns_first  # still compared with it
+
+    w.around_box.setCurrentIndex(0)
+    w.around_box.activated.emit(0)
+    reported[0] = None  # the Turn box emptied
+    w._refresh()
+    assert w.around_box.itemText(0) == "reported (Turn box empty)"
+    assert w.preview.text().endswith("The Turn box is empty, so it's around the antenna's heading.")
+    w.circle_radio.setChecked(True)
+    assert not w.around_box.isEnabled()
+    link.connected, link.heading = False, None
+    w.close()
+
+
+def test_sweep_each_clicked_spot_is_off_by_default_and_remembered():
+    from spotator import settings
+
+    link = RotatorLink()
+    w = SweepWindow(Sweeper(link), link)
+    w.show()
+    assert not w.on_click_box.isChecked() and not w.sweeps_clicks
+    w._refresh()
+    assert "turns to its reported heading, reads the signal there, then sweeps ±" in w.on_click_note.text()
+    w.on_click_box.setChecked(True)
+    w.close()
+    assert SweepWindow(Sweeper(link), link).sweeps_clicks
+    assert str(settings.store().value("sweep/on_click")).lower() == "true"

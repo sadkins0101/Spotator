@@ -107,7 +107,7 @@ Every way of turning goes to the heading in the **Turn to** box:
 
 - **Turn**, or Return in the box.
 - **The Turn hotkey.** On a Mac it works from any app, AetherSDR included, using the system's hotkey registration (no Accessibility permission needed). On Windows and Linux it works while Spotator's window is in front, for now.
-- **Turn automatically on spot clicks** (off by default): spots clicked in AetherSDR, and spots and cluster and RBN marks clicked on the map. Only the latest click turns, along the short path. Typed lookups always wait for Turn, and a spot with no trustworthy heading never turns.
+- **Turn automatically on spot clicks** (off by default): spots clicked in AetherSDR, and spots and cluster and RBN marks clicked on the map. Only the latest click turns, along the short path. Typed lookups always wait for Turn, and a spot with no trustworthy heading never turns. With **Sweep each clicked spot** on in the Beam Sweep window, a click sweeps around its reported heading instead ([Beam sweep](#beam-sweep)).
 - **Double-click a row** in *Last 10 spots* to turn back to it.
 
 If nothing can be turned (empty box, rotator not connected), Spotator says why, and beeps too when the turn came from the hotkey, auto-turn or the history, since you may be looking elsewhere. **Stop** (or Esc) stops the rotator whoever started the turn.
@@ -118,21 +118,33 @@ If nothing can be turned (empty box, rotator not connected), Spotator says why, 
 
 **Rotator → Beam Sweep…**, or **Beam sweep…** at the bottom of the window, turns the antenna across a range while reading a signal, then plots signal against heading and finds the best heading.
 
+A spot's reported heading is the great-circle bearing from your home to where the callbook puts the station. Your own installation (the antenna, the tower, what's around them) can make the best heading in practice differ from it by a few degrees or more. The sweep is for finding out.
+
+- **Around the reported heading** (the one in the Turn box, from the spot you clicked) is the usual sweep. It starts with a plain turn to the reported heading, waits for the rotator to come to rest, and reads the signal there for 2 seconds. Then it sweeps ±N° around it: out to one edge, across to the other, and back. If the antenna already points there, it skips the turn and just takes the reading.
+- **Or around the antenna's heading,** wherever it points now, or a **full circle**. A sector is ±10° to ±170° (±45° to start with). Before you start, the window says roughly how long it will take: on the ARCO, about a minute for ±45° around a spot, up to half a minute more when the turn there has to go the long way round, and about two minutes for a circle.
+- **Sweep each clicked spot** (off by default) does the sweep around the reported heading by itself for every spot you click, in AetherSDR or on the map, in place of *Turn automatically*. A newer click takes over from a sweep that's running, and a spot with no heading never moves the rotator. The Beam Sweep window opens to show it, without taking the focus from AetherSDR.
 - **The signal** is a slice's S-meter, which AetherSDR's TCI sends every 200 ms. Spotator picks the slice focused in AetherSDR; pick another in the list if you like.
-- **What to sweep:** a sector of ±10° to ±170° around the current heading (±45° to start with), or a full circle. Before you start, the window says roughly how long it will take: on the ARCO, under a minute for ±45° and about two minutes for a circle.
 - **Both ways, averaged.** The rotator sweeps across and back without stopping between turns. Each S-meter reading gets the heading at the moment it arrived, worked out from the heading polls either side of it (every 0.25 s during a sweep). A reading always trails the antenna a little, and the two directions trail it in opposite ways, so the average cancels it out. Averaging also halves the effect of QSB.
 - **The best heading** is the middle of the beam's −3 dB points. Spotator also gives the −3 dB beamwidth and, after a full circle, how far down the far side is. If the beam doesn't fall 3 dB on both sides within the sector, it says the peak may be outside it.
+- **Against the reported heading:** for example, "Best 258°, 17° anticlockwise of the reported 275° (WC6H), 4 dB stronger than at 275°". The level at the reported heading comes from the reading taken there before the sweep, averaged with the sweep's own readings there. If the difference is within the scatter of the readings, it says the reported heading is as good.
 - **Afterwards the rotator stays where the sweep ended.** **Turn to Best** turns to the best heading when you press it.
 - **Use a steady carrier,** such as a beacon or a broadcast station, not a station that's talking or fading fast, and leave the slice alone while the sweep runs. A strong signal off the back shows up as a second lobe.
 
 Safety:
 
-- A sweep starts only when you press **Start Sweep**.
+- A sweep starts only when you press **Start Sweep**, or, with **Sweep each clicked spot** on, when a spot you click resolves to a heading.
 - **Stop** or **Esc**, in either window, stops the rotator. So do closing the sweep window, quitting, and disconnecting or changing the rotator's address in Settings mid-sweep.
-- Spotator also stops the rotator if the heading leaves the planned path (an end stop, the front panel or another program), if the rotator hasn't moved 6 s after a turn, or if the S-meter readings stop for 5 s. If the connection is lost, no Stop can be sent, and Spotator says so.
-- While a sweep runs, spot clicks (in AetherSDR or on the map) don't turn the rotator. **Turn** and the hotkey still do, and end the sweep.
+- Spotator also stops the rotator if it turns the wrong way where no end stop is in the way (the front panel or another program), if it hasn't moved 6 s after a turn, or if the S-meter readings stop for 5 s. If the connection is lost, no Stop can be sent, and Spotator says so.
+- While a sweep runs, spot clicks (in AetherSDR or on the map) don't turn the rotator, unless **Sweep each clicked spot** is on: then the latest click's sweep takes over. **Turn** and the hotkey still turn it, and end the sweep.
 
-How it moves: the controller picks the way round, so every turn Spotator sends is less than 180° ahead in the direction it wants, and the next one goes out before the rotator reaches the last, so it doesn't slow down. A full circle runs from south to south through north, starting from the anticlockwise end. That suits a rotator centred on north with its end stops near south, as on the tested ARCO. A sector across the end stops can only be swept from one side of the overlap: if the rotator turns the wrong way at a stop, Spotator stops it and says so, and a full circle is the way round it.
+How it moves: the controller picks the way round, so every turn Spotator sends is less than 180° ahead in the direction it wants, and the next one goes out before the rotator reaches the last, so it doesn't slow down.
+
+The end stops of the tested ARCO's 450° rotator are near south, where headings from 135° to 225° can be reached from either side. GS-232A only ever reports the heading, so Spotator follows every heading it reads to work out which side the rotator is on. Once it knows, it plans each sweep on the rotator's own range, so no turn runs into a stop.
+
+- When it can't know (the rotator has stayed between 135° and 225° since Spotator connected), the first move goes somewhere only one side reaches, by whichever way the controller picks. That settles it.
+- If the controller still goes the long way round at a stop, the sweep follows. It leaves out the readings from that turn, lets the rotator arrive, and carries on from there, repeating the pass it interrupted. The result says it happened. If the rotator goes the long way round a second time for the same pass, its stops aren't where Spotator expects, and the sweep stops.
+- A sector across the stops that's wider than the overlap can't be swept from either side alone. It's swept in two parts, one from each side, with a turn round between them.
+- A full circle runs from south to south through north, from whichever end is nearer.
 
 ## Where the heading comes from
 
