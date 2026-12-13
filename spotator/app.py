@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
-    QGroupBox,
+    QFrame,
     QHBoxLayout,
     QKeySequenceEdit,
     QLabel,
@@ -78,10 +78,17 @@ WARN_STYLE = ("QLabel { background: #5c3d00; color: #ffe2a8; border: 1px solid #
               " border-radius: 4px; padding: 6px; }")
 NOTE_COLOR = "#9aa4b2"
 NOTE_STYLE = f"QLabel {{ color: {NOTE_COLOR}; }}"
-MAX_RECENT = 10
+MAP_TUNES_TIP = ("A spot or a cluster or RBN mark clicked on this map tunes the slice focused in AetherSDR to "
+                 "its frequency, over TCI, as a click on a spot in AetherSDR does (its mode stays as it is). "
+                 "It needs AetherSDR 26.7.4 or newer to know which slice is focused; otherwise it tunes the "
+                 "slice of your last spot click in AetherSDR, or slice A. Off: map clicks send AetherSDR nothing.")
+MAX_RECENT = 30
 RECENT_COLUMNS = ("Time", "Call", "Heading", "Turned", "MHz", "Name", "Location")
 ICON_PATH = Path(__file__).with_name("data") / "icon.png"
 PANEL_WIDTH = 360
+CARD_COLORS = {"rotator": "#3d8bd4", "spot": "#d49a22", "recent": "#3fa66b"}
+"""The side panel's card borders: blue, amber and green, clear on a light or a dark window."""
+START_LEVEL = LEVEL_NAMES.index("Country+")
 APP_NAME = "Spotator"
 REPO_URL = "https://github.com/sadkins0101/Spotator"
 
@@ -98,6 +105,35 @@ class AutoHideLabel(QLabel):
     def setText(self, text: str) -> None:
         super().setText(text)
         self.setVisible(bool(text))
+
+
+class Card(QFrame):
+    """A section of the side panel: a coloured border, a large bold heading (with a grey note beside
+    it, if any), and `body` for what's in it."""
+
+    def __init__(self, title: str, color: str, note: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("card")
+        self.setStyleSheet(f"QFrame#card {{ border: 2px solid {color}; border-radius: 8px; }}")
+        self.body = QVBoxLayout(self)
+        self.body.setContentsMargins(10, 4, 10, 8)
+        self.body.setSpacing(6)
+        row = QHBoxLayout()
+        self.heading = QLabel(title)
+        font = QFont(self.heading.font())
+        font.setPointSizeF(font.pointSizeF() * 1.35)
+        font.setBold(True)
+        self.heading.setFont(font)
+        row.addWidget(self.heading)
+        row.addStretch(1)
+        self.note = QLabel(note)
+        self.note.setStyleSheet(NOTE_STYLE)
+        self.note.setVisible(bool(note))
+        row.addWidget(self.note, 0, Qt.AlignmentFlag.AlignBottom)
+        self.body.addLayout(row)
+
+    def title(self) -> str:
+        return self.heading.text()
 
 
 class ColorChoice(QWidget):
@@ -476,13 +512,8 @@ class SettingsDialog(QDialog):
         form.addRow(self._note("Turn TCI on in AetherSDR: the TCI tile in the applet drawer (the ▼ "
                                "at the right of the applet buttons), or Settings → Autostart TCI. "
                                "Only a click on a spot label in the panadapter reaches TCI."))
-        self.map_tunes = QCheckBox("Spots clicked on Spotator's map tune AetherSDR")
-        self.map_tunes.setChecked(current.map_tunes)
-        form.addRow(self.map_tunes)
-        form.addRow(self._note("The slice focused in AetherSDR goes to the spot's frequency, as a "
-                               "click on a spot in AetherSDR does (its mode stays as it is). It needs "
-                               "AetherSDR 26.7.4 or newer to know which slice is focused; otherwise "
-                               "it tunes the slice of your last spot click in AetherSDR, or slice A."))
+        form.addRow(self._note("\"Map clicks tune AetherSDR\" is above the map and in the Map menu: with it "
+                               "on, a spot clicked on Spotator's map tunes AetherSDR's focused slice to it."))
         form.addRow(self._heading("Callbooks (QRZ first, then HamQTH)"))
         self.qrz_user = QLineEdit(current.qrz_user)
         self.qrz_password = QLineEdit(settings.get_password("qrz", current.qrz_user))
@@ -611,7 +642,7 @@ class SettingsDialog(QDialog):
             antenna=self.antenna.currentData(),
             beam_deg=self._custom_beam,
             lookup_days=self.keep_days.value(),
-            map_tunes=self.map_tunes.isChecked(),
+            map_tunes=self._current.map_tunes,
         )
 
     def feed_colors(self) -> dict[str, str]:
@@ -698,8 +729,8 @@ class MainWindow(QMainWindow):
         mono.setPointSizeF(mono.pointSizeF() * 2.4)
         mono.setBold(True)
 
-        rotator_box = QGroupBox("Rotator")
-        v = QVBoxLayout(rotator_box)
+        rotator_box = Card("Rotator", CARD_COLORS["rotator"])
+        v = rotator_box.body
         row = QHBoxLayout()
         self.heading_label = QLabel("---°")
         self.heading_label.setFont(mono)
@@ -753,8 +784,8 @@ class MainWindow(QMainWindow):
         v.addLayout(row)
         side.addWidget(rotator_box)
 
-        spot_box = QGroupBox("Spot")
-        v = QVBoxLayout(spot_box)
+        spot_box = Card("Spot", CARD_COLORS["spot"])
+        v = spot_box.body
         self.spot_title = QLabel("Click a spot in AetherSDR, or look up a call below.")
         self.spot_title.setWordWrap(True)
         self.spot_title.setTextFormat(Qt.TextFormat.RichText)
@@ -791,8 +822,8 @@ class MainWindow(QMainWindow):
         v.addLayout(row)
         side.addWidget(spot_box)
 
-        recent_box = QGroupBox(f"Last {MAX_RECENT} spots · double-click one to turn back to it")
-        v = QVBoxLayout(recent_box)
+        recent_box = Card(f"Last {MAX_RECENT} spots", CARD_COLORS["recent"], "double-click one to turn to it")
+        v = recent_box.body
         self.recent = QTableWidget(0, len(RECENT_COLUMNS))
         self.recent.setHorizontalHeaderLabels(RECENT_COLUMNS)
         self.recent.verticalHeader().hide()
@@ -800,6 +831,8 @@ class MainWindow(QMainWindow):
         self.recent.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.recent.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.recent.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.recent.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.recent.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.recent.setAlternatingRowColors(True)
         self.recent.setShowGrid(False)
         self.recent.setWordWrap(False)
@@ -813,12 +846,16 @@ class MainWindow(QMainWindow):
         self.recent.setToolTip("Click to show a spot again; double-click to turn to it.")
         v.addWidget(self.recent)
         side.addWidget(recent_box, 1)
+        self.cards = (rotator_box, spot_box, recent_box)
 
         pinned = QVBoxLayout()  # always visible, below the scrolling part
         self.tci_status = QLabel("")
         self.tci_status.setWordWrap(True)
         self.tci_status.setTextFormat(Qt.TextFormat.PlainText)
         pinned.addWidget(self.tci_status)
+        self.map_tunes = QCheckBox("Map clicks tune AetherSDR")
+        self.map_tunes.setToolTip(MAP_TUNES_TIP)
+        pinned.addWidget(self.map_tunes)
         self.feed_status = AutoHideLabel("")
         self.feed_status.setWordWrap(True)
         pinned.addWidget(self.feed_status)
@@ -905,6 +942,9 @@ class MainWindow(QMainWindow):
         self._action(map_menu, "Zoom In", lambda: self.map.step_level(-1), QKeySequence.StandardKey.ZoomIn)
         self._action(map_menu, "Zoom Out", lambda: self.map.step_level(1), QKeySequence.StandardKey.ZoomOut)
         map_menu.addSeparator()
+        self.map_tunes_action = self._action(map_menu, "Map Clicks Tune AetherSDR", checkable=True)
+        self.map_tunes_action.toggled.connect(self.map_tunes.setChecked)
+        self.map_tunes.toggled.connect(self.map_tunes_action.setChecked)
         self.greyline_action = self._action(map_menu, "Show Greyline", checkable=True)
         self.greyline_action.toggled.connect(self._on_greyline_toggled)
         theme_menu = map_menu.addMenu("Theme")
@@ -982,6 +1022,7 @@ class MainWindow(QMainWindow):
         self.recent.currentCellChanged.connect(self._on_recent_cell)
         self.recent.cellDoubleClicked.connect(lambda row, _col: self._on_recent_double(row))
         self.auto_turn.toggled.connect(self._on_auto_turn_toggled)
+        self.map_tunes.toggled.connect(self._on_map_tunes_toggled)
         self.hotkey.activated.connect(self._on_hotkey)
         self.map.headingPicked.connect(self._on_map_heading)
         self.map.spotPicked.connect(self._on_map_spot)
@@ -1025,7 +1066,7 @@ class MainWindow(QMainWindow):
         self.radius.setRange(1, c.to_unit(geo.ANTIPODE_KM))
         self.radius.blockSignals(False)
         if first:
-            self.map.set_level(1)
+            self.map.set_level(START_LEVEL)
         self._on_radius(self.map.radius_km())
         if first or old is None or old.tci_url != c.tci_url:
             self.tci.start(c.tci_url)
@@ -1041,9 +1082,10 @@ class MainWindow(QMainWindow):
         elif not c.rotator_host:
             self.rotator_status.setText("Set the rotator's address in Settings")
         self.runner.set_callbook(self._make_callbook())
-        for box in (self.auto_turn, self.auto_turn_action):
+        for box, on in ((self.auto_turn, c.auto_turn), (self.auto_turn_action, c.auto_turn),
+                        (self.map_tunes, c.map_tunes), (self.map_tunes_action, c.map_tunes)):
             box.blockSignals(True)
-            box.setChecked(c.auto_turn)
+            box.setChecked(on)
             box.blockSignals(False)
         if first or old is None or old.turn_hotkey != c.turn_hotkey:
             self.hotkey_label.setText(self.hotkey.set_sequence(c.turn_hotkey))
@@ -1194,6 +1236,12 @@ class MainWindow(QMainWindow):
         self._note("Spots clicked in AetherSDR or on the map now turn the rotator as soon as they resolve."
                    if on else "Spots clicked in AetherSDR or on the map wait for Turn.")
 
+    def _on_map_tunes_toggled(self, on: bool) -> None:
+        self.cfg.map_tunes = on
+        settings.save(self.cfg)
+        self._note("Spots clicked on the map now tune AetherSDR's focused slice too." if on else
+                   "Spots clicked on the map no longer tune AetherSDR.")
+
     def _on_map_spot(self, call: str) -> None:
         """A spot already looked up, clicked on the map: a spot click like any other, so with
         auto-turn on it turns. Its saved answer makes the lookup instant, with no network."""
@@ -1249,7 +1297,7 @@ class MainWindow(QMainWindow):
         self._add_spot(call, freq_hz, clicked=True)
 
     def _tune_to(self, call: str, freq_hz: int | None) -> None:
-        """Tune AetherSDR's focused slice to a spot clicked on the map, if that's on in Settings."""
+        """Tune AetherSDR's focused slice to a spot clicked on the map, with "Map clicks tune AetherSDR" on."""
         if not self.cfg.map_tunes or not freq_hz:
             return
         if self._focused is not None:

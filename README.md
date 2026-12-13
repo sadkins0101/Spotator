@@ -8,7 +8,7 @@ Spotator is a small desktop app that sits beside [AetherSDR](https://github.com/
 
 ## What it does
 
-1. **Hears the click.** When you click a spot's label on the panadapter, AetherSDR tells its TCI clients. Spotator listens. The one command it sends AetherSDR is a tune, when you click a spot on Spotator's own map (see [Cluster and RBN spots on the map](#cluster-and-rbn-spots-on-the-map)).
+1. **Hears the click.** When you click a spot's label on the panadapter, AetherSDR tells its TCI clients. Spotator listens. The one command it ever sends AetherSDR is a tune, when you click a spot on Spotator's own map with **Map clicks tune AetherSDR** ticked (off by default; see [Cluster and RBN spots on the map](#cluster-and-rbn-spots-on-the-map)).
 2. **Looks the station up** on QRZ.com (XML subscription), falling back to HamQTH (free). It shows the call, frequency, name and location.
 3. **Works out the heading,** short path and long path, with distances, and draws it on an azimuthal-equidistant map: every straight line from the centre is a true beam heading.
 4. **Turns the rotator** when you press **Turn**, press the Turn hotkey, double-click a spot in the history, or, with *Turn automatically* on, as soon as the click resolves.
@@ -97,7 +97,7 @@ That leaves your settings and passwords. To remove those too on a Mac, delete th
 | Display | Map theme (Dark, Light, Night red, or match the system); greyline on or off and how strong; how long old spots take to fade. |
 | Rotator | The model, its address and GS-232A port; your antenna, for the beam-width wedge; for the ARCO, its VNC port and password. |
 | Turning | The Turn hotkey: ⌃⌥T on a Mac, Ctrl+Alt+T elsewhere, or none. |
-| Spots and callbooks | AetherSDR's TCI address: `ws://localhost:50001`, or with AetherSDR on another computer, that computer's address in place of `localhost`. Whether spots clicked on Spotator's map tune AetherSDR (on by default). Your QRZ and HamQTH log-ins, and how long their answers are kept. |
+| Spots and callbooks | AetherSDR's TCI address: `ws://localhost:50001`, or with AetherSDR on another computer, that computer's address in place of `localhost`. Your QRZ and HamQTH log-ins, and how long their answers are kept. |
 
 **On a microHAM ARCO**, open the LAN menu, tick **CONTROL PROTOCOL** and set it to **Yaesu GS-232A**. Changing any LAN setting switches the ARCO's LAN off: tick **LAN ENABLED** again before leaving the menu. The ARCO takes four connections at once, so other rotator software can stay connected too.
 
@@ -108,7 +108,7 @@ Every way of turning goes to the heading in the **Turn to** box:
 - **Turn**, or Return in the box.
 - **The Turn hotkey.** On a Mac it works from any app, AetherSDR included, using the system's hotkey registration (no Accessibility permission needed). On Windows and Linux it works while Spotator's window is in front, for now.
 - **Turn automatically on spot clicks** (off by default): spots clicked in AetherSDR, and spots and cluster and RBN marks clicked on the map. Only the latest click turns, along the short path. Typed lookups always wait for Turn, and a spot with no trustworthy heading never turns. With **Sweep each clicked spot** on in the Beam Sweep window, a click sweeps around its reported heading instead ([Beam sweep](#beam-sweep)).
-- **Double-click a row** in *Last 10 spots* to turn back to it.
+- **Double-click a row** in *Last 30 spots* to turn back to it.
 
 If nothing can be turned (empty box, rotator not connected), Spotator says why, and beeps too when the turn came from the hotkey, auto-turn or the history, since you may be looking elsewhere. **Stop** (or Esc) stops the rotator whoever started the turn.
 
@@ -160,18 +160,18 @@ Each spot shows its source, e.g. *Location: QRZ, location set by the station*.
 
 Each spot shows the call and frequency (or "(typed)" for a call you looked up), then the name and location from the first callbook record returned, even when that record gives no heading. If it is another call's record, such as W1CALL's for VP2V/W1CALL, Spotator says whose.
 
-**Last 10 spots** is a table, newest first: time, call, heading (or "⚠ none"), the heading you turned to (✓), MHz, name and location. Click a row to show that spot again; double-click it to turn to it.
+**Last 30 spots** is a table that scrolls, newest first: time, call, heading (or "⚠ none"), the heading you turned to (✓), MHz, name and location. Click a row to show that spot again; double-click it to turn to it.
 
 ## Menus
 
 - **File:** Look Up a Call… (⌘L; Ctrl+L on Windows and Linux), ARCO Screen…, Spot Sources…, Settings…, Quit. On a Mac, Settings, Quit and About sit in the Spotator menu as usual.
 - **Rotator:** Connect/Disconnect, Turn to the Heading in the Box, Stop (Esc), Beam Sweep…, Turn Automatically on Spot Clicks.
-- **Map:** the five zoom levels (⌘1–⌘5; Ctrl+1–5 on Windows and Linux), Zoom In, Zoom Out, Show Greyline and Theme.
+- **Map:** the five zoom levels (⌘1–⌘5; Ctrl+1–5 on Windows and Linux), Zoom In, Zoom Out, Map Clicks Tune AetherSDR, Show Greyline and Theme.
 - **Window** (Mac) and **Help**.
 
 ## The map
 
-Azimuthal equidistant, centred on home. Five zoom levels (Local, State, Country, Country+, World) plus any radius between; at World the ring is the far side of the Earth.
+Azimuthal equidistant, centred on home. Five zoom levels (Local, State, Country, Country+, World) plus any radius between; at World the ring is the far side of the Earth. It opens at Country+.
 
 - Local zoom can show OpenStreetMap street tiles (needs internet). They are cached and fetched at most two at a time, with an identifying User-Agent, following OSM's tile usage policy.
 - Beyond that, offline Natural Earth outlines: coasts, lakes, borders, states and provinces, cities.
@@ -207,7 +207,7 @@ While spots are on the map, Spotator looks them up in your callbook for a better
 
 **Spot sources → Map** shows how many lookups went out in the last hour and day, and how many answers are saved. **Settings → Spots and callbooks → Clear Saved Lookups** forgets them all. A busy RBN feed sends far more calls than this pace allows; most stay where their prefix puts them until they're saved.
 
-**Click a mark** to treat it like a spot clicked in AetherSDR: Spotator tunes AetherSDR's focused slice to the spot's frequency (its mode stays as it is), looks the call up in QRZ or HamQTH, shows it under Spot with its heading, and adds it to the history. Press **Turn**, or with *Turn automatically on spot clicks* on, it turns by itself. Clicking a spot that's already been looked up works the same way, from its saved answer. The heading always comes from the lookup, never from where the mark sits: a mark placed by its country, or a call the callbook can't place precisely, gives no heading and never turns. Point at a mark or spot and it gets a ring, a hand pointer and a label with its call, so you know a click will take it; a click flashes the mark at once, before the lookup comes back. Rest the pointer there to see who spotted it, when, and how its position was found. A click anywhere else on the map just puts that bearing in the Turn box.
+**Click a mark** to treat it like a spot clicked in AetherSDR: with **Map clicks tune AetherSDR** ticked (under the TCI status at the bottom right, and in the Map menu; off by default), Spotator tunes AetherSDR's focused slice to the spot's frequency (its mode stays as it is). It looks the call up in QRZ or HamQTH, shows it under Spot with its heading, and adds it to the history. Press **Turn**, or with *Turn automatically on spot clicks* on, it turns by itself. Clicking a spot that's already been looked up works the same way, from its saved answer. The heading always comes from the lookup, never from where the mark sits: a mark placed by its country, or a call the callbook can't place precisely, gives no heading and never turns. Point at a mark or spot and it gets a ring, a hand pointer and a label with its call, so you know a click will take it; a click flashes the mark at once, before the lookup comes back. Rest the pointer there to see who spotted it, when, and how its position was found. A click anywhere else on the map just puts that bearing in the Turn box.
 
 ## microHAM ARCO screen (VNC)
 
@@ -218,7 +218,7 @@ While spots are on the map, Spotator looks them up in your callbook for a better
 - **Stored on your computer:** settings in an INI file (`~/.config/spotator/spotator.ini` on macOS and Linux, `%APPDATA%\spotator\spotator.ini` on Windows); passwords in the system keychain (macOS Keychain, Windows Credential Locker, Secret Service on Linux), never in a file; street map tiles, and callbook answers (call, name, place and position; 30 days unless set otherwise), in the system's cache folder. Clear the answers in Settings → Spots and callbooks.
 - **Sent over the internet:** the callsigns you click or type, with your log-in, to QRZ.com and HamQTH (HTTPS). QRZ's login takes the password as a URL parameter, as QRZ's XML interface specifies; HamQTH's goes in the request body. The street map is on by default: whenever the map shows 120 km or less around home, it fetches tiles from OpenStreetMap's servers, which reveals roughly where home is. Turn it off in Settings → Home and map.
 - **Sent to a DX cluster or RBN,** only once you press Connect or turn on Auto-Connect: your callsign to log in, your startup commands, what you type in the console, and `bye` when disconnecting. The callsigns of spots on the map, when looking them up is on, go to QRZ.com and HamQTH as above. None of this goes to AetherSDR.
-- **Sent to AetherSDR,** over TCI, only when you click a spot on Spotator's map: `vfo:TRX,0,FREQ_HZ;`, tuning the focused slice to that spot (the slice of your last spot click in AetherSDR before 26.7.4). Turn it off in Settings → Spots and callbooks. Nothing else is sent.
+- **Sent to AetherSDR,** over TCI, only when you click a spot on Spotator's map with **Map clicks tune AetherSDR** ticked (off by default): `vfo:TRX,0,FREQ_HZ;`, tuning the focused slice to that spot (the slice of your last spot click in AetherSDR before 26.7.4). Nothing else is sent.
 - **Nothing else.** No telemetry, no analytics, no update checks.
 
 ## Development

@@ -234,16 +234,21 @@ def test_no_record_says_so(window_factory):
 # ── History ──
 
 
-def test_history_keeps_the_last_ten_newest_first(window_factory):
+def test_history_keeps_the_last_thirty_newest_first_and_scrolls(window_factory):
     w = window_factory()
-    calls = [f"K{i}CALL" for i in range(12)]
+    calls = [f"K{i}CALL" for i in range(32)]
     for i, call in enumerate(calls):
         w._on_spot_click(SpotClick(call, 14000000 + i * 1000))
-    assert wait_until(lambda: not any(e.pending for e in w._entries.values()))
-    assert len(w._order) == MAX_RECENT == 10
-    assert w._order == list(reversed(calls))[:10]
-    assert w.recent.rowCount() == 10
-    assert w.recent_row(0)[col("Call")] == "K11CALL"
+    assert wait_until(lambda: not any(e.pending for e in w._entries.values()), 8000)
+    assert len(w._order) == MAX_RECENT == 30
+    assert w._order == list(reversed(calls))[:30]
+    assert w.recent.rowCount() == 30
+    assert w.recent_row(0)[col("Call")] == "K31CALL"
+    assert w.recent_row(29)[col("Call")] == "K2CALL"
+    assert w.cards[2].title() == "Last 30 spots"
+    w.resize(1180, 820)
+    w.show()
+    assert wait_until(lambda: w.recent.verticalScrollBar().maximum() > 0)  # more rows than fit: it scrolls
 
 
 def test_history_rows_show_heading_and_name(window_factory):
@@ -488,6 +493,11 @@ def test_menu_bar_has_the_usual_menus(window_factory):
     assert {"File", "Rotator", "Map", "Help"} <= set(menus)
     assert "Settings…" in menus["File"] and "Quit" in menus["File"]
     assert menus["Map"][:5] == ["Local", "State", "Country", "Country+", "World"]
+
+
+def test_the_map_starts_at_country_plus(window_factory):
+    w = window_factory()
+    assert w.map.level() == 3 and w.level_buttons.checkedButton().text() == "Country+"
 
 
 def test_map_menu_picks_a_zoom_level(window_factory):

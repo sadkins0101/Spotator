@@ -109,6 +109,7 @@ def test_a_map_click_tunes_aethersdrs_focused_slice(window_factory, monkeypatch)
     w = window_factory()
     tune = FakeTune()
     monkeypatch.setattr(w.tci, "tune", tune)
+    w.map_tunes.setChecked(True)
     w.map.clusterSpotPicked.emit("G0CALL", 14_025_000)  # nothing known about the slices: slice A
     assert tune.sent == [(0, 14_025_000)]
     assert w.turn_note.text() == "Tuned slice A to 14.025 MHz for G0CALL."
@@ -128,26 +129,35 @@ def test_a_map_click_tunes_aethersdrs_focused_slice(window_factory, monkeypatch)
 
 def test_no_tune_when_its_off_and_a_note_when_tci_is_down(window_factory, monkeypatch):  # noqa: F811
     w = window_factory()
-    tune = FakeTune(connected=False)
+    tune = FakeTune()
     monkeypatch.setattr(w.tci, "tune", tune)
+    assert not w.map_tunes.isChecked()  # off by default
     w.map.clusterSpotPicked.emit("G0CALL", 14_025_000)
-    assert w.turn_note.text() == "AetherSDR wasn't tuned to G0CALL: TCI isn't connected."
-    tune.connected = True
-    w.cfg.map_tunes = False
-    w.map.clusterSpotPicked.emit("JA1CALL", 21_074_000)
     assert tune.sent == []
-    assert w._entries["JA1CALL"].clicked  # still looked up as a spot click
+    assert w._entries["G0CALL"].clicked  # still looked up as a spot click
+    w.map_tunes.setChecked(True)
+    tune.connected = False
+    w.map.clusterSpotPicked.emit("JA1CALL", 21_074_000)
+    assert w.turn_note.text() == "AetherSDR wasn't tuned to JA1CALL: TCI isn't connected."
 
 
-def test_the_map_tune_setting_is_saved():
+def test_map_clicks_tune_is_on_screen_in_the_map_menu_and_saved(window_factory):  # noqa: F811
     from spotator.app import SettingsDialog as Dialog
 
-    cfg = settings.load()
-    assert cfg.map_tunes
-    dialog = Dialog(cfg)
-    dialog.map_tunes.setChecked(False)
-    settings.save(dialog.result_settings())
     assert not settings.load().map_tunes
+    w = window_factory()
+    action = w.map_tunes_action
+    assert w.map_tunes.text() == "Map clicks tune AetherSDR" and w.map_tunes.isVisibleTo(w)
+    assert action.text() == "Map Clicks Tune AetherSDR" and not action.isChecked()
+    w.map_tunes.setChecked(True)
+    assert action.isChecked() and settings.load().map_tunes
+    assert w.turn_note.text() == "Spots clicked on the map now tune AetherSDR's focused slice too."
+    action.setChecked(False)
+    assert not w.map_tunes.isChecked() and not settings.load().map_tunes
+    w.map_tunes.setChecked(True)
+    dialog = Dialog(w.cfg)  # Settings leaves it as it is
+    settings.save(dialog.result_settings())
+    assert settings.load().map_tunes
 
 
 def test_a_clicked_lookup_is_saved_reused_by_the_map_and_cleared_in_settings(window_factory):  # noqa: F811
