@@ -99,8 +99,14 @@ class FeedTab(QWidget):
         self.server = QComboBox()
         self.server.setEditable(True)
         self.server.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.server.lineEdit().setPlaceholderText(sources.default_feed(name).host)
+        self.server.lineEdit().setPlaceholderText("pick one, or type host or host:port")
+        self.server.setToolTip("Pick a server, or type your own: host, or host:port")
+        self.server.activated.connect(self._on_server_picked)
+        self.server.lineEdit().editingFinished.connect(self._on_server_typed)
         grid.addWidget(self.server, row, 1)
+        row += 1
+        grid.addWidget(_note("Pick one, or type your own. Public servers come and go: if one doesn't "
+                             "answer, try another."), row, 1)
         row += 1
         grid.addWidget(QLabel("Port:"), row, 0)
         self.port = QSpinBox()
@@ -173,6 +179,11 @@ class FeedTab(QWidget):
         self.connect_button.clicked.connect(self._on_connect)
         buttons.addWidget(self.connect_button)
         box.addLayout(buttons)
+        if name == CLUSTER:
+            box.addWidget(_note(
+                "Some nodes, W3LPL and CC Cluster nodes among them, send no skimmer spots until "
+                "asked. The node's welcome message says how (often set/skimmer); put that under "
+                "Startup Commands so it goes out at every login."))
         layout.addWidget(group)
 
         console_row = QHBoxLayout()
@@ -227,11 +238,15 @@ class FeedTab(QWidget):
         for w in (self.server, self.port, self.callsign, self.ssid, self.rate, self.auto, self.hide_unverified):
             w.blockSignals(True)
         self.server.clear()
-        hosts = list(f.history)
-        default = sources.default_feed(self.name).host
-        if default.lower() not in (h.lower() for h in hosts):
-            hosts.append(default)
-        self.server.addItems(hosts)
+        presets = sources.SERVERS[self.name]
+        for server in presets:
+            self.server.addItem(f"{server.address}  ({server.note})", server.address)
+        known = {s.address.lower() for s in presets}
+        used = [a for a in f.history if a.lower() not in known]
+        if used:
+            self.server.insertSeparator(self.server.count())
+            for address in used:
+                self.server.addItem(f"{address}  (used before)", address)
         self.server.setEditText(f.host)
         self.port.setValue(f.port)
         self.callsign.setText(f.callsign)
@@ -249,8 +264,8 @@ class FeedTab(QWidget):
     def settings(self) -> FeedSettings:
         """The feed's settings with what the form holds now."""
         f = self.feed.feeds[self.name]
-        f.host = self.server.currentText().strip()
-        f.port = self.port.value()
+        typed = self.server.currentText().strip()
+        f.host, f.port = sources.parse_address(typed, self.port.value()) or (typed, self.port.value())
         f.callsign = self.callsign.text().strip().upper()
         f.ssid = self.ssid.value()
         f.rate_limit = self.rate.value()
@@ -261,6 +276,24 @@ class FeedTab(QWidget):
     def _save(self, *_args: object) -> None:
         sources.save_feed(self.settings())
         self.feed.apply_settings()
+
+    def _on_server_picked(self, index: int) -> None:
+        # Qt has just put the item's whole text in the box; keep the host there and
+        # move the port to the Port box, as AetherSDR lays it out.
+        found = sources.parse_address(str(self.server.itemData(index) or ""), self.port.value())
+        if found:
+            self._show_address(*found)
+
+    def _on_server_typed(self) -> None:
+        typed = self.server.currentText()
+        if ":" in typed:
+            found = sources.parse_address(typed, self.port.value())
+            if found:
+                self._show_address(*found)
+
+    def _show_address(self, host: str, port: int) -> None:
+        self.server.setEditText(host)
+        self.port.setValue(port)
 
     def _on_auto(self, on: bool) -> None:
         self.auto.setText(f"Auto-Connect: {'ON' if on else 'OFF'}")
@@ -296,7 +329,10 @@ class FeedTab(QWidget):
         if not f.host or not f.callsign:
             self.status.setText("Server and callsign are required")
             return
-        f.remember(f.host)
+        if sources.parse_address(self.server.currentText(), f.port) is None:
+            self.status.setText("Type the server as host, or host:port")
+            return
+        f.remember(f.host, f.port)
         sources.save_feed(f)
         self.load(f)
         why = self.feed.connect_feed(self.name)

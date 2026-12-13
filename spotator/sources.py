@@ -27,8 +27,8 @@ CLUSTER = "Cluster"
 RBN = "RBN"
 FEEDS = (CLUSTER, RBN)
 
-# AetherSDR's defaults (src/gui/DxClusterDialog.cpp). It has no list of
-# clusters: one default server, and whatever the user types.
+# AetherSDR's defaults (src/gui/DxClusterDialog.cpp). AetherSDR has no list of
+# clusters; Spotator adds some public ones below its default (SERVERS).
 CLUSTER_HOST = "dxc.nc7j.com"
 CLUSTER_PORT = 7300
 CLUSTER_COLOR = "#D2B48C"
@@ -39,6 +39,55 @@ RBN_FT8_PORT = 7001
 RBN_COLOR = "#4488FF"
 RBN_RATE = 10
 MAX_HISTORY = 10
+
+
+@dataclass(frozen=True)
+class Server:
+    host: str
+    port: int
+    note: str
+    """Who runs it, or what it carries, for the drop-down."""
+
+    @property
+    def address(self) -> str:
+        return f"{self.host}:{self.port}"
+
+
+# Public servers offered in the drop-down, AetherSDR's default first. On
+# 2026-12-12 each answered a bare TCP connect with a login prompt (nothing was
+# sent). Lists like this go stale: a server here that doesn't answer is just a
+# server that's down, and anyone can type their own.
+SERVERS: dict[str, tuple[Server, ...]] = {
+    CLUSTER: (
+        Server(CLUSTER_HOST, CLUSTER_PORT, "NC7J, AetherSDR's default"),
+        Server("dxc.ve7cc.net", 23, "VE7CC, CC Cluster"),
+        Server("w3lpl.net", 7373, "W3LPL; skimmer spots off until set/skimmer"),
+        Server("dxc.w1nr.net", 7300, "W1NR, Hudson MA (YCCC)"),
+        Server("dxc.n2ki.com", 7300, "N2KI"),
+        Server("dxc.wa9pie.net", 8000, "WA9PIE"),
+        Server("dxc.ai9t.com", 7300, "AI9T, Marshall IL, CC Cluster"),
+        Server("dxc.k0xm.net", 7300, "K0XM, CC Cluster"),
+        Server("dxspider.co.uk", 7300, "DX Spider, UK"),
+        Server("dxfun.com", 8000, "DXFun"),
+    ),
+    RBN: (
+        Server(RBN_HOST, RBN_PORT, "CW and RTTY, AetherSDR's default"),
+        Server(RBN_HOST, RBN_FT8_PORT, "FT8"),
+    ),
+}
+
+
+def parse_address(text: str, default_port: int) -> tuple[str, int] | None:
+    """A server as typed, "host" or "host:port", as (host, port). None when there is
+    no host, or the part after the colon isn't a port number."""
+    text = text.strip()
+    host, colon, port = text.rpartition(":")
+    if not colon:
+        return (text, default_port) if text else None
+    host = host.strip()
+    if not host or ":" in host or not port.strip().isdigit() or not 1 <= int(port) <= 65535:
+        return None
+    return host, int(port)
 
 BANDS: tuple[tuple[str, float, float], ...] = (
     # name, low kHz, high kHz
@@ -90,7 +139,7 @@ class FeedSettings:
     rate_limit: int = RBN_RATE
     """Spots per second taken from this feed (RBN only; the cluster is never limited)."""
     history: list[str] = field(default_factory=list)
-    """Servers used before, newest first."""
+    """Servers used before, as "host:port", newest first."""
 
     @property
     def login(self) -> str:
@@ -100,10 +149,11 @@ class FeedSettings:
     def commands(self) -> list[str]:
         return [line.strip() for line in self.startup_commands.splitlines() if line.strip()]
 
-    def remember(self, host: str) -> None:
+    def remember(self, host: str, port: int) -> None:
         host = host.strip()
         if host:
-            self.history = [host] + [h for h in self.history if h.lower() != host.lower()]
+            address = f"{host}:{port}"
+            self.history = [address] + [h for h in self.history if h.lower() != address.lower()]
             del self.history[MAX_HISTORY:]
 
 

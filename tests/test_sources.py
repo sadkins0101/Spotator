@@ -24,18 +24,44 @@ def test_feed_round_trip_and_login_with_ssid():
     f.host, f.port, f.callsign, f.ssid = "cluster.example.net", 7373, "n0call", 2
     f.auto_connect, f.hide_unverified = True, True
     f.startup_commands = "set/skimmer\n\n  sh/dx 5  \n"
-    f.remember("cluster.example.net")
-    f.remember("other.example.net")
-    f.remember("CLUSTER.example.net")
+    f.remember("cluster.example.net", 7373)
+    f.remember("other.example.net", 7300)
+    f.remember("CLUSTER.example.net", 7373)
     sources.save_feed(f)
     g = sources.load_feed(CLUSTER)
     assert (g.host, g.port, g.ssid, g.auto_connect, g.hide_unverified) == ("cluster.example.net", 7373, 2, True, True)
     assert g.login == "N0CALL-2"
     assert g.commands() == ["set/skimmer", "sh/dx 5"]
-    assert g.history == ["CLUSTER.example.net", "other.example.net"]
+    assert g.history == ["CLUSTER.example.net:7373", "other.example.net:7300"]
     g.ssid = 0
     assert g.login == "N0CALL"
     assert sources.load_feed(RBN).callsign == ""  # the feeds are separate
+
+
+def test_the_server_lists_start_with_aethersdrs_defaults():
+    for feed in (CLUSTER, RBN):
+        first = sources.SERVERS[feed][0]
+        d = sources.default_feed(feed)
+        assert (first.host, first.port) == (d.host, d.port)
+        assert "AetherSDR's default" in first.note
+        addresses = [s.address for s in sources.SERVERS[feed]]
+        assert len(addresses) == len(set(addresses))
+    assert [s.port for s in sources.SERVERS[RBN]] == [7000, 7001]
+
+
+@pytest.mark.parametrize("typed, expected", [
+    ("cluster.example.net", ("cluster.example.net", 7300)),
+    ("  cluster.example.net:7373 ", ("cluster.example.net", 7373)),
+    ("192.0.2.7:23", ("192.0.2.7", 23)),
+    ("", None),
+    (":7300", None),
+    ("cluster.example.net:", None),
+    ("cluster.example.net:telnet", None),
+    ("cluster.example.net:70000", None),
+    ("2001:db8::1", None),
+])
+def test_a_typed_server_is_host_or_host_and_port(typed, expected):
+    assert sources.parse_address(typed, 7300) == expected
 
 
 def test_hand_edited_nonsense_falls_back_to_defaults():

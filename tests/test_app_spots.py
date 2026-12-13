@@ -82,7 +82,7 @@ def test_spot_sources_window_connects_logs_in_and_saves(window_factory, node):  
     assert wait_until(lambda: "Cluster: Logged in" in w.feed_status.text())
     saved = sources.load_feed(CLUSTER)
     assert (saved.host, saved.port, saved.callsign, saved.ssid) == ("127.0.0.1", node.port, "N0CALL", 2)
-    assert saved.history[0] == "127.0.0.1"
+    assert saved.history[0] == f"127.0.0.1:{node.port}"
     assert sources.load_feed(RBN).callsign == ""
 
     tab.command.setText("sh/dx 5")
@@ -95,6 +95,47 @@ def test_spot_sources_window_connects_logs_in_and_saves(window_factory, node):  
     tab.connect_button.click()
     assert wait_until(lambda: node.received.endswith(b"bye\r\n"))
     assert tab.connect_button.text() == "Connect" and w.feed_status.isHidden()
+
+
+def test_the_server_list_offers_presets_and_takes_a_typed_host_and_port(window_factory, node):  # noqa: F811
+    w = window_factory()
+    w._open_sources()
+    tab = w._sources.feed_tabs[CLUSTER]
+    combo = tab.server
+    presets = sources.SERVERS[CLUSTER]
+    assert combo.count() == len(presets)  # nothing used yet, so no separator
+    assert combo.itemData(0) == "dxc.nc7j.com:7300" and "AetherSDR's default" in combo.itemText(0)
+    assert (combo.currentText(), tab.port.value()) == ("dxc.nc7j.com", 7300)  # selected to start with
+
+    # Picked from the list, the way Qt does it: the item's whole text lands in the
+    # box, then activated() fires. The box keeps the host; the port goes to Port.
+    w3lpl = next(i for i in range(combo.count()) if combo.itemData(i) == "w3lpl.net:7373")
+    combo.setCurrentIndex(w3lpl)
+    combo.activated.emit(w3lpl)
+    assert (combo.currentText(), tab.port.value()) == ("w3lpl.net", 7373)
+
+    # Typed as host:port: split when the box is left.
+    combo.setEditText(f"127.0.0.1:{node.port}")
+    combo.lineEdit().editingFinished.emit()
+    assert (combo.currentText(), tab.port.value()) == ("127.0.0.1", node.port)
+
+    # Typed as host:port and connected straight away: still split.
+    tab.callsign.setText("n0call")
+    combo.setEditText(f"127.0.0.1:{node.port}")
+    tab.connect_button.click()
+    assert wait_until(lambda: node.received == b"N0CALL\r\n")
+    tab.connect_button.click()
+    assert (combo.currentText(), tab.port.value()) == ("127.0.0.1", node.port)
+
+    # The server used goes below the presets, after a separator.
+    assert combo.count() == len(presets) + 2
+    assert combo.itemData(len(presets) + 1) == f"127.0.0.1:{node.port}"
+    assert "used before" in combo.itemText(len(presets) + 1)
+
+    combo.setEditText("cluster.example.net:telnet")
+    tab.connect_button.click()
+    assert tab.status.text() == "Type the server as host, or host:port"
+    assert not tab.client.wanted
 
 
 def test_map_tab_filters_apply_at_once_and_are_saved(window_factory):  # noqa: F811
