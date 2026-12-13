@@ -615,3 +615,39 @@ def test_command_line_options_never_open_the_app(monkeypatch, capsys, args, code
     out = capsys.readouterr()
     assert exit_info.value.code == code
     assert says in out.out + out.err
+
+
+# ── Beam sweep ──
+
+
+def test_beam_sweep_opens_from_the_menu_and_the_button(window_factory):
+    w = window_factory()
+    assert "Beam Sweep…" in menu_texts(w)["Rotator"]
+    w.sweep_button.click()
+    first = w._sweep_window
+    assert first is not None and first.isVisible()
+    w._open_sweep()
+    assert w._sweep_window is first
+
+
+def test_a_sweep_holds_off_auto_turn_and_gives_way_to_turn_and_quit(rotator_window):
+    import time
+
+    from spotator import sweep
+
+    w, sim = rotator_window(auto_turn=True)
+    w.sweeper.meter(0, -80, time.monotonic())
+    assert w.sweeper.start(sweep.plan_sector(100, 20), 0)
+    w._on_spot_click(SpotClick("G0CALL", 14074000))
+    assert wait_until(lambda: "a beam sweep is running" in w.turn_note.text(), 3000)
+    assert "M052" not in sim.commands()
+
+    w._turn()  # the Turn box holds G0CALL's heading: an explicit Turn wins
+    assert not w.sweeper.running and "another turn" in w.sweeper.status
+    assert wait_until(lambda: "M052" in sim.commands(), 2000)
+
+    w.sweeper.meter(0, -80, time.monotonic())
+    assert w.sweeper.start(sweep.plan_sector(52, 20), 0)
+    w.close()  # quitting mid-sweep stops the rotator first
+    assert not w.sweeper.running
+    assert wait_until(lambda: "S" in sim.commands(), 2000)

@@ -187,3 +187,66 @@ def test_a_turn_cut_off_by_disconnecting_is_not_judged_on_reconnect():
             assert not [m for m in motions if m.startswith("Stopped")], motions
         finally:
             link.disconnect_from()
+
+
+def test_every_reply_is_timed_between_its_poll_and_its_arrival():
+    import time
+
+    with SimThread(**ARCO_LIKE, late_every=3, late_s=0.4) as sim:
+        link = RotatorLink()
+        link.POLL_SWEEP_MS = 50
+        link.REPLY_TIMEOUT_MS = 100  # a held reply gets a second C queued behind it, as over Wi-Fi
+        reads: list[tuple[int, float, float]] = []
+        link.headingRead.connect(lambda az, t: reads.append((az, t, time.monotonic())))
+        link.connect_to("127.0.0.1", sim.lan_port)
+        try:
+            assert wait_until(lambda: link.connected, 4000)
+            link.set_fast_poll(True)
+            assert wait_until(lambda: len(reads) >= 12, 6000)
+            for _az, read_at, arrived in reads:
+                assert read_at <= arrived
+            late = [arrived - read_at for _, read_at, arrived in reads]
+            assert max(late) >= 0.15  # a held reply is dated back toward its C
+            assert sorted(r[1] for r in reads) == [r[1] for r in reads]  # in order
+            link.set_fast_poll(False)
+        finally:
+            link.disconnect_from()
+
+
+def test_fast_poll_while_idle():
+    with SimThread(**ARCO_LIKE) as sim:
+        link = RotatorLink()
+        reads: list[int] = []
+        link.headingRead.connect(lambda az, _t: reads.append(az))
+        link.connect_to("127.0.0.1", sim.lan_port)
+        try:
+            assert wait_until(lambda: link.connected, 4000)
+            reads.clear()
+            wait_until(lambda: False, 1100)
+            slow = len(reads)
+            link.set_fast_poll(True)
+            reads.clear()
+            wait_until(lambda: False, 1100)
+            assert slow <= 2 and len(reads) >= 4, (slow, len(reads))
+        finally:
+            link.disconnect_from()
+
+
+def test_a_stop_sent_on_closing_reaches_the_controller():
+    with SimThread(**ARCO_LIKE) as sim:
+        link = RotatorLink()
+        events: list[str] = []
+        link.closing.connect(lambda: (events.append("closing"), link.stop()))
+        link.turnSent.connect(lambda az: events.append(f"turn {az}"))
+        link.stopSent.connect(lambda: events.append("stop"))
+        link.connect_to("127.0.0.1", sim.lan_port)
+        try:
+            assert wait_until(lambda: link.connected, 4000)
+            events.clear()
+            assert link.turn_to(150)
+            link.disconnect_from()
+            assert events == ["turn 150", "closing", "stop"]
+            assert wait_until(lambda: "S" in sim.commands(), 2000), sim.commands()
+            assert sim.commands().index("S") > sim.commands().index("M150")
+        finally:
+            link.disconnect_from()

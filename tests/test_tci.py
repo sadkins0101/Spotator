@@ -88,3 +88,59 @@ def test_unicode_digits_are_not_a_frequency():
     assert parse_spot_clicks("clicked_on_spot:W1CALL,14074000²;clicked_on_spot:K2CALL,7074000;") == [
         SpotClick("K2CALL", 7074000)]
     assert parse_spot_clicks("rx_clicked_on_spot:¹,0,W1CALL,14074000;") == []
+
+
+def test_smeter_and_focus_are_read():
+    from spotator.tci import ActiveSlice, Meter, parse_events
+
+    events = parse_events("rx_smeter:0,-73;rx_smeter:1,-101.5;active_slice:1,B;clicked_on_spot:K5CALL,14074000;")
+    assert events == [Meter(0, -73.0), Meter(1, -101.5), ActiveSlice(1, "B"), SpotClick("K5CALL", 14074000)]
+    # Other TCI servers add the channel: the main receiver only.
+    assert parse_events("rx_smeter:0,0,-80;rx_smeter:0,1,-90;") == [Meter(0, -80.0)]
+    assert parse_events("active_slice:2;") == [ActiveSlice(2, "")]
+    assert parse_spot_clicks("rx_smeter:0,-73;") == []
+
+
+def test_malformed_meters_are_ignored():
+    from spotator.tci import parse_events
+
+    for bad in ("rx_smeter:0;", "rx_smeter:x,-73;", "rx_smeter:0,abc;", "rx_smeter:0,nan;",
+                "rx_smeter:0,inf;", "rx_smeter:0,-250;", "rx_smeter:¹,-73;", "rx_smeter:0,-７３;",
+                "active_slice:;", "active_slice:a,B;"):
+        assert parse_events(bad) == [], bad
+    assert parse_events("active_slice:0,<b>;") == [parse_events("active_slice:0;")[0]]  # odd letter dropped
+
+
+def test_listener_reports_meters_with_their_arrival_time_and_sends_nothing():
+    received: list[str] = []
+    sent_all = threading.Event()
+
+    def handler(ws):
+        ws.send("protocol:ExpertSDR3,2.0;device:AetherSDR;active_slice:0,A;ready;")
+        for v in (-80, -79, -78):
+            ws.send(f"rx_smeter:0,{v};rx_smeter:1,-100;")
+        sent_all.set()
+        try:
+            while True:
+                received.append(ws.recv(timeout=5))
+        except Exception:
+            pass
+
+    with serve(handler, "127.0.0.1", 0) as server:
+        port = server.socket.getsockname()[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        listener = TciListener(clock=lambda: 1234.5)
+        meters: list[tuple[int, float, float]] = []
+        focus: list[tuple[int, str]] = []
+        listener.meterRead.connect(lambda trx, dbm, t: meters.append((trx, dbm, t)))
+        listener.activeSlice.connect(lambda trx, letter: focus.append((trx, letter)))
+        listener.start(f"ws://127.0.0.1:{port}")
+        try:
+            assert wait_until(lambda: len(meters) >= 6, 5000)
+            assert [m for m in meters if m[0] == 0] == [(0, -80.0, 1234.5), (0, -79.0, 1234.5), (0, -78.0, 1234.5)]
+            assert focus == [(0, "A")]
+            wait_until(lambda: False, 200)
+            assert received == []
+        finally:
+            listener.stop()
+            server.shutdown()

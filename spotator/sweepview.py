@@ -1,0 +1,415 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The Beam Sweep window: choose a slice and a sweep, watch the polar plot fill in, turn to the best heading."""
+
+from __future__ import annotations
+
+import math
+
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QKeyEvent, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QComboBox,
+    QDialog,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QRadioButton,
+    QSizePolicy,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import settings, sweep, themes
+from .rotator_link import RotatorLink
+from .sweeper import Sweeper
+
+RANGE_DB = 30.0
+"""The plot's depth below the strongest reading."""
+HINT = ("Tune a slice to a steady carrier, such as a beacon or a broadcast station, and leave it alone "
+        "while the sweep runs. A strong signal off the back shows up as a second lobe. Stop or Esc "
+        "stops the rotator; while a sweep runs, spot clicks don't turn it.")
+
+
+NO_METER = "No S-meter readings from AetherSDR's TCI yet"
+
+
+def _point(cx: float, cy: float, heading: float, r: float) -> QPointF:
+    a = math.radians(heading)
+    return QPointF(cx + r * math.sin(a), cy - r * math.cos(a))
+
+
+class PolarPlot(QWidget):
+    """Signal against heading: clockwise, anticlockwise and their average, with the best heading."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setMinimumSize(320, 320)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._theme = themes.DARK
+        self._result: sweep.Result | None = None
+        self._span: tuple[int, int] | None = None
+        self._heading: int | None = None
+
+    def set_theme(self, theme: themes.MapTheme) -> None:
+        self._theme = theme
+        self.update()
+
+    def set_data(self, result: sweep.Result | None, span: tuple[int, int] | None) -> None:
+        self._result, self._span = result, span
+        self.update()
+
+    def set_heading(self, heading: int | None) -> None:
+        self._heading = heading
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        t = self._theme
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.fillRect(self.rect(), t.color("bg"))
+        fm = p.fontMetrics()
+        pad = fm.height() * 1.6
+        legend_h = fm.height() * 1.4
+        size = min(self.width(), self.height() - legend_h) - 2 * pad
+        if size <= 20:
+            return
+        r_max = size / 2
+        cx, cy = self.width() / 2, pad + r_max
+
+        if self._span is not None:  # the swept sector
+            lo, hi = self._span
+            shade = QColor(t.ring)
+            shade.setAlpha(90)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(shade)
+            box = QRectF(cx - r_max, cy - r_max, 2 * r_max, 2 * r_max)
+            p.drawPie(box, int((90 - lo) * 16), int(-sweep.cw_delta(lo, hi) * 16))
+
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(t.color("ring"), 1))
+        for i in range(1, 4):
+            r = r_max * i / 3
+            p.drawEllipse(QPointF(cx, cy), r, r)
+        for h in range(0, 360, 30):
+            p.drawLine(QPointF(cx, cy), _point(cx, cy, h, r_max))
+        p.setPen(t.color("compass"))
+        names = {0: "N", 90: "E", 180: "S", 270: "W"}
+        for h in range(0, 360, 30):
+            text = names.get(h, str(h))
+            pt = _point(cx, cy, h, r_max + fm.height() * 0.8)
+            w = fm.horizontalAdvance(text)
+            p.drawText(QPointF(pt.x() - w / 2, pt.y() + fm.ascent() / 2 - 1), text)
+        for i, db in enumerate(("0", "-10", "-20")):
+            r = r_max * (3 - i) / 3
+            p.drawText(QPointF(cx + 3, cy - r + fm.ascent()), f"{db} dB")
+
+        res = self._result
+        if res is None or not res.average:
+            p.setPen(t.color("compass"))
+            text = "No readings yet" if res is None else "No readings placed yet"
+            p.drawText(QRectF(0, cy + r_max / 3, self.width(), fm.height() * 2),
+                       Qt.AlignmentFlag.AlignHCenter, text)
+        else:
+            top = max(max(b.values()) for b in (res.cw, res.acw, res.average) if b)
+
+            def radius(v: float) -> float:
+                return r_max * max(0.0, (v - top + RANGE_DB) / RANGE_DB)
+
+            for bins, color, width in ((res.cw, t.coast, 1.4), (res.acw, t.place, 1.4),
+                                       (res.average, t.selected, 2.6)):
+                if bins:
+                    p.setPen(QPen(QColor(color), width))
+                    p.drawPath(self._curve(bins, cx, cy, radius))
+            if res.best is not None:
+                pen = QPen(t.color("selected"), 1.5, Qt.PenStyle.DashLine)
+                p.setPen(pen)
+                end = _point(cx, cy, res.best, r_max)
+                p.drawLine(QPointF(cx, cy), end)
+                bold = QFont(p.font())
+                bold.setBold(True)
+                p.setFont(bold)
+                label = f"{res.best:03d}°"
+                lp = _point(cx, cy, res.best, r_max * 0.55)
+                p.drawText(QPointF(lp.x() + 4, lp.y() - 4), label)
+                p.setFont(self.font())
+
+        if self._heading is not None:
+            p.setPen(QPen(t.color("heading"), 2.5))
+            p.drawLine(QPointF(cx, cy), _point(cx, cy, self._heading, r_max * 0.9))
+
+        x = pad / 2
+        y = self.height() - fm.descent() - 4
+        for text, color in (("clockwise", t.coast), ("anticlockwise", t.place),
+                            ("average", t.selected), ("rotator", t.heading)):
+            p.setPen(QPen(QColor(color), 2.5))
+            p.drawLine(QPointF(x, y - fm.ascent() / 2 + 1), QPointF(x + 16, y - fm.ascent() / 2 + 1))
+            p.setPen(t.color("compass"))
+            p.drawText(QPointF(x + 20, y), text)
+            x += 20 + fm.horizontalAdvance(text) + 14
+        p.end()
+
+    @staticmethod
+    def _curve(bins: dict[int, float], cx: float, cy: float, radius) -> QPainterPath:
+        """Bins joined in heading order; a missing bin breaks the line."""
+        step = sweep.BIN_DEG
+        path = QPainterPath()
+        keys = sorted(bins)
+        full = len(keys) == 360 // step
+        start = 0
+        if not full:  # begin after a gap, so a run across north stays joined
+            for i, k in enumerate(keys):
+                if (k - step) % 360 not in bins:
+                    start = i
+                    break
+        order = keys[start:] + keys[:start]
+        prev = None
+        for k in order:
+            pt = _point(cx, cy, k, radius(bins[k]))
+            if prev is not None and (k - prev) % 360 == step:
+                path.lineTo(pt)
+            else:
+                path.moveTo(pt)
+            prev = k
+        if full:
+            path.closeSubpath()
+        return path
+
+
+class SweepWindow(QDialog):
+    REFRESH_MS = 250
+
+    def __init__(self, sweeper: Sweeper, link: RotatorLink, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Beam Sweep")
+        self.setModal(False)
+        self.sweeper, self.link = sweeper, link
+        self._picked = False
+        store = settings.store()
+
+        layout = QVBoxLayout(self)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Signal"))
+        self.slice_box = QComboBox()
+        self.slice_box.setMinimumContentsLength(26)
+        self.slice_box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.slice_box.activated.connect(self._on_slice_picked)
+        row.addWidget(self.slice_box, 1)
+        self.level = QLabel("")
+        self.level.setMinimumWidth(80)
+        row.addWidget(self.level)
+        layout.addLayout(row)
+
+        row = QHBoxLayout()
+        self.sector_radio = QRadioButton("Sector ±")
+        self.width_spin = QSpinBox()
+        self.width_spin.setRange(sweep.SECTOR_MIN, sweep.SECTOR_MAX)
+        self.width_spin.setSuffix("°")
+        self.width_spin.setValue(_int(store.value("sweep/half_width", sweep.SECTOR_DEFAULT), sweep.SECTOR_DEFAULT))
+        self.circle_radio = QRadioButton("Full circle")
+        group = QButtonGroup(self)
+        group.addButton(self.sector_radio)
+        group.addButton(self.circle_radio)
+        (self.circle_radio if store.value("sweep/mode", "sector") == "circle" else self.sector_radio).setChecked(True)
+        row.addWidget(self.sector_radio)
+        row.addWidget(self.width_spin)
+        row.addWidget(QLabel("around the current heading"))
+        row.addSpacing(16)
+        row.addWidget(self.circle_radio)
+        row.addStretch(1)
+        layout.addLayout(row)
+        self.preview = QLabel("")
+        self.preview.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.preview)
+
+        self.plot = PolarPlot()
+        layout.addWidget(self.plot, 1)
+
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.status)
+        hint = QLabel(HINT)
+        hint.setWordWrap(True)
+        hint.setTextFormat(Qt.TextFormat.PlainText)
+        hint.setStyleSheet("QLabel { color: #9aa4b2; }")
+        layout.addWidget(hint)
+
+        row = QHBoxLayout()
+        self.start_button = QPushButton("Start Sweep")
+        self.stop_button = QPushButton("Stop")
+        self.stop_button.setToolTip("Stop the rotator (Esc)")
+        self.best_button = QPushButton("Turn to Best")
+        close = QPushButton("Close")
+        for b in (self.start_button, self.stop_button, self.best_button):
+            b.setAutoDefault(False)
+            row.addWidget(b)
+        row.addStretch(1)
+        close.setAutoDefault(False)
+        row.addWidget(close)
+        layout.addLayout(row)
+
+        self.start_button.clicked.connect(self.start)
+        self.stop_button.clicked.connect(lambda: self.stop("Stop pressed"))
+        self.best_button.clicked.connect(self.turn_to_best)
+        close.clicked.connect(self.close)
+        self.width_spin.valueChanged.connect(self._remember)
+        self.sector_radio.toggled.connect(self._remember)
+        sweeper.statusChanged.connect(self.status.setText)
+        sweeper.runningChanged.connect(lambda _on: self._refresh())
+        link.headingChanged.connect(self.plot.set_heading)
+        link.connectedChanged.connect(lambda _on: self._refresh())
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._refresh)
+        self._timer.start(self.REFRESH_MS)
+        self.resize(560, 720)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.plot.set_heading(self.link.heading)
+        QTimer.singleShot(0, self._refresh)
+
+    # ── actions ──
+    def plan(self) -> sweep.Plan | None:
+        heading = self.link.heading
+        if heading is None:
+            return None
+        if self.circle_radio.isChecked():
+            return sweep.plan_full_circle(heading)
+        return sweep.plan_sector(heading, self.width_spin.value())
+
+    def chosen_trx(self) -> int | None:
+        data = self.slice_box.currentData()
+        return data if isinstance(data, int) else None
+
+    def start(self) -> None:
+        if not self.sweeper.running:
+            self._fill_slices(self.sweeper.meters, self.sweeper.clock())
+        trx = self.chosen_trx()
+        why = self.sweeper.why_not(trx)
+        plan = self.plan()
+        if why is None and plan is None:
+            why = "Waiting for the rotator's heading."
+        if why is not None:
+            self.status.setText(why)
+            return
+        assert plan is not None and trx is not None
+        self.sweeper.start(plan, trx)
+        self._refresh()
+
+    def stop(self, reason: str) -> None:
+        if self.sweeper.running:
+            self.sweeper.abort(reason)
+        else:
+            self.link.stop()
+
+    def turn_to_best(self) -> None:
+        res = self.sweeper.result
+        if res is None or res.best is None or self.sweeper.running:
+            return
+        if self.link.turn_to(res.best):
+            self.status.setText(f"Turning to the best heading, {res.best:03d}°.")
+        else:
+            self.status.setText("The rotator isn't connected.")
+
+    def set_theme(self, theme: themes.MapTheme) -> None:
+        self.plot.set_theme(theme)
+
+    # ── state ──
+    def _on_slice_picked(self, _index: int) -> None:
+        self._picked = True
+        self._refresh()
+
+    def _remember(self, *_args: object) -> None:
+        store = settings.store()
+        store.setValue("sweep/half_width", self.width_spin.value())
+        store.setValue("sweep/mode", "circle" if self.circle_radio.isChecked() else "sector")
+        self._refresh()
+
+    def _refresh(self) -> None:
+        if not self.isVisible():
+            return
+        meters = self.sweeper.meters
+        now = self.sweeper.clock()
+        running = self.sweeper.running
+        if not running:
+            self._fill_slices(meters, now)
+        trx = self.chosen_trx()
+        if trx is not None and trx in meters.last and meters.fresh(trx, now):
+            self.level.setText(f"{meters.last[trx][0]:.0f} dBm")
+        else:
+            self.level.setText("")
+
+        plan = self.sweeper.plan if (running or self.sweeper.result is not None) else None
+        preview = self.plan()
+        if running:
+            self.preview.setText("")
+        elif preview is None:
+            self.preview.setText("Connect the rotator to plan a sweep.")
+        else:
+            first = "Next sweep: " if self.sweeper.result is not None else ""
+            self.preview.setText(f"{first}{preview.describe()}: about {_duration(preview.estimate_s())}.")
+        span = plan.span if plan is not None else (preview.span if preview is not None else None)
+        self.plot.set_data(self.sweeper.live(), span)
+
+        for w in (self.slice_box, self.sector_radio, self.circle_radio, self.width_spin):
+            w.setEnabled(not running)
+        self.width_spin.setEnabled(not running and self.sector_radio.isChecked())
+        self.start_button.setEnabled(not running and self.link.connected)
+        self.stop_button.setEnabled(self.link.connected)
+        res = self.sweeper.result
+        self.best_button.setEnabled(not running and self.link.connected and res is not None
+                                    and res.best is not None)
+        if res is not None and res.best is not None:
+            self.best_button.setText(f"Turn to Best ({res.best:03d}°)")
+        else:
+            self.best_button.setText("Turn to Best")
+
+    def _fill_slices(self, meters: sweep.SliceMeters, now: float) -> None:
+        heard = meters.heard(now)
+        current = self.chosen_trx()
+        if not self._picked and meters.focused in heard:
+            current = meters.focused
+        elif current not in heard:
+            current = heard[0] if heard else None
+        items = [(meters.label(trx), trx) for trx in heard] or [(NO_METER, None)]
+        if items != [(self.slice_box.itemText(i), self.slice_box.itemData(i))
+                     for i in range(self.slice_box.count())]:
+            self.slice_box.blockSignals(True)
+            self.slice_box.clear()
+            for text, trx in items:
+                self.slice_box.addItem(text, trx)
+            self.slice_box.blockSignals(False)
+        if current is None:
+            return
+        index = self.slice_box.findData(current)
+        if index >= 0 and index != self.slice_box.currentIndex():
+            self.slice_box.setCurrentIndex(index)
+
+    # ── keys and closing ──
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Escape:  # Esc stops the rotator, as in the main window
+            self.stop("Esc pressed")
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def closeEvent(self, event) -> None:
+        if self.sweeper.running:
+            self.sweeper.abort("the Beam Sweep window was closed")
+        super().closeEvent(event)
+
+
+def _int(value: object, default: int) -> int:
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
+def _duration(seconds: float) -> str:
+    seconds = int(round(seconds / 5.0) * 5)
+    if seconds < 60:
+        return f"{seconds} s"
+    return f"{seconds // 60} min {seconds % 60:02d} s" if seconds % 60 else f"{seconds // 60} min"

@@ -55,6 +55,8 @@ from .hotkey import IS_MAC, HotkeyError, TurnHotkey, mac_combo
 from .mapview import MapView, SpotMark
 from .settings import KM_PER_MILE, LEVEL_NAMES, AppSettings
 from .spotfeed import SpotFeed
+from .sweeper import Sweeper
+from .sweepview import SweepWindow
 from .tci import SpotClick, TciListener
 from .tiles import TileCache
 
@@ -496,6 +498,8 @@ class MainWindow(QMainWindow):
 
         self.tci = TciListener(self)
         self.rotator = RotatorLink(self)
+        self.sweeper = Sweeper(self.rotator, self)
+        self._sweep_window: SweepWindow | None = None
         self.runner = LookupRunner(self._make_callbook(), self)
         self.tiles = TileCache(self)
         self.map = MapView(self.tiles)
@@ -667,8 +671,11 @@ class MainWindow(QMainWindow):
         self.vnc_button.setToolTip("Show the rotator controller's own screen over VNC")
         self.sources_button = QPushButton("Spot sources…")
         self.sources_button.setToolTip("DX cluster and RBN spots for the map")
+        self.sweep_button = QPushButton("Beam sweep…")
+        self.sweep_button.setToolTip("Turn across a range while reading a signal, and find its best heading")
         self.settings_button = QPushButton("Settings…")
         row.addWidget(self.vnc_button)
+        row.addWidget(self.sweep_button)
         row.addStretch(1)
         row.addWidget(self.sources_button)
         row.addWidget(self.settings_button)
@@ -730,6 +737,8 @@ class MainWindow(QMainWindow):
         rotator.addSeparator()
         self.turn_action = self._action(rotator, "Turn to the Heading in the Box", self._turn)
         self.stop_action = self._action(rotator, "Stop (Esc)", self.rotator.stop)
+        rotator.addSeparator()
+        self._action(rotator, "Beam Sweep…", self._open_sweep)
         rotator.addSeparator()
         self.auto_turn_action = self._action(rotator, "Turn Automatically on AetherSDR Spot Clicks",
                                              checkable=True)
@@ -797,6 +806,9 @@ class MainWindow(QMainWindow):
 
     def _wire(self) -> None:
         self.tci.spotClicked.connect(self._on_spot_click)
+        self.tci.meterRead.connect(self.sweeper.meter)
+        self.tci.activeSlice.connect(self.sweeper.active_slice)
+        self.sweep_button.clicked.connect(self._open_sweep)
         self.tci.statusChanged.connect(lambda t: self.tci_status.setText(f"TCI: {t}"))
         self.rotator.headingChanged.connect(self._on_heading)
         self.rotator.connectedChanged.connect(self._on_rotator_connected)
@@ -915,6 +927,8 @@ class MainWindow(QMainWindow):
         """Theme, greyline, beam width and spot fading, from the settings."""
         c = self.cfg
         self.map.set_theme(themes.resolve(c.theme))
+        if self._sweep_window is not None:
+            self._sweep_window.set_theme(themes.resolve(c.theme))
         self.map.set_greyline(c.greyline, c.greyline_opacity / 100.0)
         self.map.set_beam_width(c.beam_width())
         self.map.set_spot_fade(c.spot_fade_min * 60.0)
@@ -1091,6 +1105,9 @@ class MainWindow(QMainWindow):
 
     def _auto_turn(self, entry: SpotEntry) -> None:
         """Turns to a clicked spot that resolved; otherwise the warning above already says why not."""
+        if self.sweeper.running:
+            self._note(f"Not turned automatically to {entry.call}: a beam sweep is running.")
+            return
         if self._box_call != entry.call or self._box_heading() is None:
             self._note(f"Not turned automatically: no heading for {entry.call} (see the warning below).")
             return
@@ -1335,6 +1352,14 @@ class MainWindow(QMainWindow):
 
     def _on_vnc_closed(self, *_args: object) -> None:
         self._vnc = None
+
+    def _open_sweep(self) -> None:
+        if self._sweep_window is None:
+            self._sweep_window = SweepWindow(self.sweeper, self.rotator, self)
+            self._sweep_window.set_theme(themes.resolve(self.cfg.theme))
+        self._sweep_window.show()
+        self._sweep_window.raise_()
+        self._sweep_window.activateWindow()
 
     # ── shutdown ──
     def closeEvent(self, event) -> None:

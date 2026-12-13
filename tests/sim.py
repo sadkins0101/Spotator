@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-__all__ = ["Gs232aSimulator", "SimConfig", "Rotator"]
+__all__ = ["ArcoRotator", "Gs232aSimulator", "SimConfig", "Rotator"]
 
 MOVE_AND_STOP = set("SAERLUDMWX")
 
@@ -31,6 +32,15 @@ class SimConfig:
     move_ack: bool = False
     """Answer move and stop commands with a bare CR, as the ARCO (firmware 4.2.B) does
     (seen for M and S; assumed for the others)."""
+    arco_motion: bool = False
+    """Move like the measured ARCO instead (ArcoRotator): ramps, a 450° range and its own choice of route."""
+    accel_deg_s2: float = 2.2
+    stop_decel_deg_s2: float = 4.0
+    mech_start: float | None = None
+    """ArcoRotator: where it starts on its 450° range (-225 to 225), for a side of the overlap; else `azimuth`."""
+    late_every: int = 0
+    """Hold every n-th C reply back by late_s, so later replies queue behind it, as over Wi-Fi."""
+    late_s: float = 0.0
 
 
 class Rotator:
@@ -88,6 +98,122 @@ class Rotator:
         return self.target_az is not None or self.target_el is not None
 
 
+class ArcoRotator:
+    """Moves like the measured microHAM ARCO with a 450° Yaesu rotator centred on north.
+
+    - The rotator's mechanical angle runs from -225 to 225; C reads it mod 360.
+    - M picks the nearer of the angles in range that read as the target: the
+      short way round unless an end stop is in the way. M past 359 wraps.
+    - From rest, motion starts after start_delay, ramps up to `speed` at
+      `accel`, and slows to land on the target. A new M while moving keeps
+      going (or slows and reverses). S slows to a stop at stop_decel.
+
+    Thread-safe: a fake TCI server in another thread reads the heading.
+    """
+
+    LO, HI = -225.0, 225.0
+    DT = 0.01
+
+    def __init__(self, cfg: SimConfig, clock: Callable[[], float]) -> None:
+        self.clock = clock
+        self.vmax = cfg.speed_deg_s
+        self.accel = cfg.accel_deg_s2
+        self.stop_decel = cfg.stop_decel_deg_s2
+        self.start_delay = cfg.start_delay_s
+        start = cfg.mech_start if cfg.mech_start is not None else cfg.azimuth
+        if start > self.HI:
+            start -= 360
+        self.p = float(start)
+        self.v = 0.0
+        self.target: float | None = None
+        self.stopping = False
+        self.el = 0.0
+        self._t = clock()
+        self._hold_until = self._t
+        self._lock = threading.RLock()
+        self.history: list[tuple[float, float]] = []
+        """(time, mechanical angle) after each advance, for tests."""
+
+    def heading(self) -> float:
+        with self._lock:
+            self._advance()
+            return self.p % 360
+
+    def position(self) -> tuple[int, int]:
+        with self._lock:
+            self._advance()
+            return round(self.p) % 360, 0
+
+    def goto(self, az: float | None = None, el: float | None = None) -> None:
+        if az is None:
+            return
+        with self._lock:
+            self._advance()
+            t = az % 360
+            options = [c for c in (t - 360, t, t + 360) if self.LO <= c <= self.HI]
+            if not options:
+                return
+            if self.v == 0 and self.target is None:
+                self._hold_until = self.clock() + self.start_delay
+            self.target = min(options, key=lambda c: abs(c - self.p))
+            self.stopping = False
+
+    def stop(self, az: bool = True, el: bool = True) -> None:
+        with self._lock:
+            self._advance()
+            if az:
+                self.target = None
+                self.stopping = self.v != 0
+
+    @property
+    def moving(self) -> bool:
+        with self._lock:
+            self._advance()
+            return self.target is not None or self.v != 0
+
+    def _advance(self) -> None:
+        now = self.clock()
+        while self._t < now:
+            dt = min(self.DT, now - self._t)
+            self._t += dt
+            if self._t < self._hold_until:
+                continue
+            self._step(dt)
+        self.history.append((now, self.p))
+        if len(self.history) > 20000:
+            del self.history[:10000]
+
+    def _step(self, dt: float) -> None:
+        if self.target is None:
+            if self.v != 0:  # stopping: slow to rest
+                speed = max(0.0, abs(self.v) - self.stop_decel * dt)
+                self.v = speed if self.v > 0 else -speed
+                self.p += self.v * dt
+            self.stopping = self.v != 0
+        else:
+            dist = self.target - self.p
+            way = 1.0 if dist > 0 else -1.0
+            if self.v * way < 0:  # moving away: slow down first
+                speed = max(0.0, abs(self.v) - self.accel * dt)
+                self.v = speed * (1.0 if self.v > 0 else -1.0)
+            else:
+                speed = abs(self.v)
+                braking = speed * speed / (2 * self.accel)
+                if abs(dist) <= braking + 0.05:
+                    speed = max(0.6, speed - self.accel * dt)
+                else:
+                    speed = min(self.vmax, speed + self.accel * dt)
+                self.v = speed * way
+            new = self.p + self.v * dt
+            if (self.target - new) * (self.target - self.p) <= 0 and self.v * way > 0:
+                self.p, self.v, self.target = self.target, 0.0, None
+                return
+            self.p = new
+        if not self.LO <= self.p <= self.HI:  # the end stop
+            self.p = min(self.HI, max(self.LO, self.p))
+            self.v, self.target = 0.0, None
+
+
 @dataclass
 class Gs232aSimulator:
     config: SimConfig = field(default_factory=SimConfig)
@@ -95,10 +221,17 @@ class Gs232aSimulator:
 
     def __post_init__(self) -> None:
         c = self.config
-        self.rotator = Rotator(c.azimuth, c.elevation, c.speed_deg_s, self.clock, c.start_delay_s)
+        if c.arco_motion:
+            self.rotator: Rotator | ArcoRotator = ArcoRotator(c, self.clock)
+        else:
+            self.rotator = Rotator(c.azimuth, c.elevation, c.speed_deg_s, self.clock, c.start_delay_s)
+        self._replies = 0
         self.log: list[str] = []
         """Every command received, in order."""
+        self.moves: list[tuple[str, int]] = []
+        """Each M and S received, with the heading when it came."""
         self._writers: list[asyncio.StreamWriter] = []
+        self._tasks: set[asyncio.Task] = set()
         self._server: asyncio.base_events.Server | None = None
         self.lan_port: int | None = None
 
@@ -109,6 +242,10 @@ class Gs232aSimulator:
     async def stop(self) -> None:
         for writer in list(self._writers):
             writer.close()
+        for task in list(self._tasks):  # a held (late) reply may still be waiting
+            task.cancel()
+        if self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
         if self._server is not None:
             self._server.close()
             await self._server.wait_closed()
@@ -120,6 +257,9 @@ class Gs232aSimulator:
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         cfg = self.config
         self._writers.append(writer)
+        task = asyncio.current_task()
+        if task is not None:
+            self._tasks.add(task)
         buf = b""
         try:
             while data := await reader.read(1024):
@@ -131,6 +271,9 @@ class Gs232aSimulator:
                     command = line.decode("ascii", errors="replace").strip().upper()
                     reply = self._handle(command)
                     if reply is not None:
+                        self._replies += 1
+                        if cfg.late_every and self._replies % cfg.late_every == 0:
+                            await asyncio.sleep(cfg.late_s)  # later commands wait behind it
                         writer.write(reply.encode("ascii") + cfg.reply_terminator)
                     elif cfg.move_ack and command[:1] in MOVE_AND_STOP:
                         writer.write(b"\r")
@@ -140,12 +283,15 @@ class Gs232aSimulator:
         finally:
             if writer in self._writers:
                 self._writers.remove(writer)
+            self._tasks.discard(task)
             writer.close()
 
     def _handle(self, cmd: str) -> str | None:
         self.log.append(cmd)
         rot = self.rotator
         az, el = rot.position()
+        if cmd[:1] in ("M", "S"):
+            self.moves.append((cmd, az))
         if cmd == "C":
             return f"+0{az:03d}"
         if cmd == "C2":

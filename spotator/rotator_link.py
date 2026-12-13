@@ -12,10 +12,18 @@ On a microHAM ARCO (firmware 4.2.B), measured:
 Every reply is read by its content rather than paired with a command: a
 heading-shaped reply can only answer C, and CR alone is an M/S acknowledgement.
 So a late reply can't be mistaken for the answer to the next command.
+
+For the beam sweep, each heading reply is also timed: replies come in order,
+so the k-th one answers the k-th C still waiting, and the reading was taken
+somewhere between that C going out and its reply coming back. The midpoint is
+the best guess when Wi-Fi holds one up for seconds.
 """
 
 from __future__ import annotations
 
+import time
+from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from PySide6.QtCore import QElapsedTimer, QObject, QTimer, Signal
@@ -143,17 +151,29 @@ class RotatorLink(QObject):
     """One GS-232A connection to a rotator controller (the ARCO allows four)."""
 
     headingChanged = Signal(int)
+    headingRead = Signal(int, float)  # every reply: heading, when it was read (clock seconds)
     connectedChanged = Signal(bool)
     statusChanged = Signal(str)
     motionChanged = Signal(str)  # "Turning to 245°…", "Arrived at 245°", …
+    turnSent = Signal(int)
+    stopSent = Signal()
+    closing = Signal()
+    """About to close or replace the connection: the last chance to send a Stop on it."""
 
     POLL_IDLE_MS = 1000
     POLL_TURNING_MS = 500
+    POLL_SWEEP_MS = 250
     REPLY_TIMEOUT_MS = 2000
     RECONNECT_MS = 5000
+    SENT_MEMORY_S = 6.0
+    """A C unanswered this long is taken as never answered (replies have come up to 4 s late)."""
 
-    def __init__(self, parent: QObject | None = None, watch: TurnWatch | None = None) -> None:
+    def __init__(self, parent: QObject | None = None, watch: TurnWatch | None = None,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         super().__init__(parent)
+        self._mono = clock
+        self._reads_waiting: deque[float] = deque()
+        self._fast = False
         self._host = ""
         self._port = 4001
         self._name = "rotator"
@@ -193,11 +213,19 @@ class RotatorLink(QObject):
         """The status-line form, such as "microHAM ARCO at 192.0.2.10:4001"."""
         return f"{self._name} at {self._host}:{self._port}"
 
+    def set_fast_poll(self, on: bool) -> None:
+        """Poll every POLL_SWEEP_MS, moving or not (a beam sweep), or back to normal."""
+        self._fast = on
+        if self._poll.isActive():
+            self._start_poll(self.POLL_TURNING_MS if self._watch.target is not None else self.POLL_IDLE_MS)
+
     def connect_to(self, host: str, port: int) -> None:
+        self.closing.emit()
         self._host, self._port = host.strip(), port
         # Drop any old connection quietly: its disconnect must not start a retry
         # that would later fire on the new, healthy connection.
         self._wanted = False
+        self._socket.flush()  # a Stop just written still goes out
         self._socket.abort()
         self._reconnect.stop()
         self._wanted = True
@@ -205,6 +233,7 @@ class RotatorLink(QObject):
 
     def disconnect_from(self) -> None:
         """Closes the connection. A turn in progress carries on: the controller finishes it."""
+        self.closing.emit()
         self._wanted = False
         self._reconnect.stop()
         self._poll.stop()
@@ -219,8 +248,9 @@ class RotatorLink(QObject):
         data = turn_bytes(azimuth)
         self._socket.write(data)
         self._watch.start(azimuth, self.heading, self._now())
-        self._poll.start(self.POLL_TURNING_MS)
+        self._start_poll(self.POLL_TURNING_MS)
         self.motionChanged.emit(f"Turning to {azimuth}°…")
+        self.turnSent.emit(azimuth)
         return True
 
     def stop(self) -> bool:
@@ -228,9 +258,10 @@ class RotatorLink(QObject):
             return False
         self._socket.write(STOP_BYTES)
         self._watch.cancel()
-        self._poll.start(self.POLL_IDLE_MS)
+        self._start_poll(self.POLL_IDLE_MS)
         where = f" at {self.heading}°" if self.heading is not None else ""
         self.motionChanged.emit(f"Stopped{where}: it coasts a few degrees")
+        self.stopSent.emit()
         return True
 
     # ── socket ──
@@ -246,9 +277,10 @@ class RotatorLink(QObject):
 
     def _on_connected(self) -> None:
         self._read_sent_ms = None
+        self._reads_waiting.clear()
         self._set_connected(True)
         self.statusChanged.emit(f"Connected to {self.where()}")
-        self._poll.start(self.POLL_IDLE_MS)
+        self._start_poll(self.POLL_IDLE_MS)
         self._on_poll()
 
     def _on_disconnected(self) -> None:
@@ -275,7 +307,7 @@ class RotatorLink(QObject):
             frame = read_frame(raw)
             if frame.kind == "heading" and frame.azimuth is not None:
                 self._read_sent_ms = None
-                self._take_heading(frame.azimuth)
+                self._take_heading(frame.azimuth, self._read_time())
             elif frame.kind == "error":
                 self.motionChanged.emit("The rotator refused a command (?>)")
 
@@ -284,16 +316,29 @@ class RotatorLink(QObject):
         verdict = self._watch.verdict(now)
         if verdict is not None:
             self.motionChanged.emit(verdict[1])
-            self._poll.start(self.POLL_IDLE_MS)
+            self._start_poll(self.POLL_IDLE_MS)
         if not self.connected:
             return
         if self._read_sent_ms is not None and now - self._read_sent_ms < self.REPLY_TIMEOUT_MS:
             return  # one C at a time
         self._read_sent_ms = now
+        self._reads_waiting.append(self._mono())
         self._socket.write(READ_BYTES)
 
-    def _take_heading(self, azimuth: int) -> None:
+    def _start_poll(self, ms: int) -> None:
+        self._poll.start(min(ms, self.POLL_SWEEP_MS) if self._fast else ms)
+
+    def _read_time(self) -> float:
+        """When the heading just received was read: midway between its C and its reply."""
+        now = self._mono()
+        waiting = self._reads_waiting
+        while waiting and now - waiting[0] > self.SENT_MEMORY_S:
+            waiting.popleft()
+        return (waiting.popleft() + now) / 2 if waiting else now
+
+    def _take_heading(self, azimuth: int, read_at: float) -> None:
         self._watch.heading(azimuth, self._now())
+        self.headingRead.emit(azimuth, read_at)
         if azimuth != self.heading:
             self.heading = azimuth
             self.headingChanged.emit(azimuth)

@@ -13,6 +13,7 @@ Spotator is a small desktop app that sits beside [AetherSDR](https://github.com/
 3. **Works out the heading,** short path and long path, with distances, and draws it on an azimuthal-equidistant map: every straight line from the centre is a true beam heading.
 4. **Turns the rotator** when you press **Turn**, press the Turn hotkey, double-click a spot in the history, or, with *Turn automatically* on, as soon as the click resolves.
 5. **Shows the band's activity,** if you like: spots from a DX cluster and the Reverse Beacon Network, on the same map. See [Cluster and RBN spots on the map](#cluster-and-rbn-spots-on-the-map).
+6. **Sweeps the beam** on request: turns across a sector or a full circle while reading a slice's S-meter from AetherSDR, plots signal against heading, and finds the best heading ([Beam sweep](#beam-sweep)).
 
 **It never guesses.** If a lookup gives only a country or state centre, or the location of someone else's home record, Spotator shows why, clears the heading, and nothing turns. You can always type a heading yourself.
 
@@ -30,7 +31,7 @@ Adding a GS-232A controller is one entry in [`spotator/rotators.py`](spotator/ro
 
 ## Requirements
 
-- AetherSDR 26.6.1 or newer (the first release that reports spot clicks over TCI), with its TCI server on.
+- AetherSDR 26.6.1 or newer (the first release that reports spot clicks over TCI), with its TCI server on. For the beam sweep, 26.7.4 or newer also tells Spotator which slice is focused; with older versions you pick the slice yourself.
 - Python 3.11 or newer, on macOS, Windows or Linux. The install below downloads a suitable Python if you don't have one; the one built into macOS is too old.
 - A QRZ.com XML subscription, or a free HamQTH account, for lookups.
 - A rotator controller reachable over the network (see above).
@@ -113,6 +114,26 @@ If nothing can be turned (empty box, rotator not connected), Spotator says why, 
 
 > Spotator moves real hardware. Auto-turn is off until you tick it, and the history is there to turn back after a mis-click.
 
+## Beam sweep
+
+**Rotator → Beam Sweep…**, or **Beam sweep…** at the bottom of the window, turns the antenna across a range while reading a signal, then plots signal against heading and finds the best heading.
+
+- **The signal** is a slice's S-meter, which AetherSDR's TCI sends every 200 ms. Spotator picks the slice focused in AetherSDR; pick another in the list if you like.
+- **What to sweep:** a sector of ±10° to ±170° around the current heading (±45° to start with), or a full circle. Before you start, the window says roughly how long it will take: on the ARCO, under a minute for ±45° and about two minutes for a circle.
+- **Both ways, averaged.** The rotator sweeps across and back without stopping between turns. Each S-meter reading gets the heading at the moment it arrived, worked out from the heading polls either side of it (every 0.25 s during a sweep). A reading always trails the antenna a little, and the two directions trail it in opposite ways, so the average cancels it out. Averaging also halves the effect of QSB.
+- **The best heading** is the middle of the beam's −3 dB points. Spotator also gives the −3 dB beamwidth and, after a full circle, how far down the far side is. If the beam doesn't fall 3 dB on both sides within the sector, it says the peak may be outside it.
+- **Afterwards the rotator stays where the sweep ended.** **Turn to Best** turns to the best heading when you press it.
+- **Use a steady carrier,** such as a beacon or a broadcast station, not a station that's talking or fading fast, and leave the slice alone while the sweep runs. A strong signal off the back shows up as a second lobe.
+
+Safety:
+
+- A sweep starts only when you press **Start Sweep**.
+- **Stop** or **Esc**, in either window, stops the rotator. So do closing the sweep window, quitting, and disconnecting or changing the rotator's address in Settings mid-sweep.
+- Spotator also stops the rotator if the heading leaves the planned path (an end stop, the front panel or another program), if the rotator hasn't moved 6 s after a turn, or if the S-meter readings stop for 5 s. If the connection is lost, no Stop can be sent, and Spotator says so.
+- While a sweep runs, AetherSDR spot clicks don't turn the rotator. **Turn** and the hotkey still do, and end the sweep.
+
+How it moves: the controller picks the way round, so every turn Spotator sends is less than 180° ahead in the direction it wants, and the next one goes out before the rotator reaches the last, so it doesn't slow down. A full circle runs from south to south through north, starting from the anticlockwise end. That suits a rotator centred on north with its end stops near south, as on the tested ARCO. A sector across the end stops can only be swept from one side of the overlap: if the rotator turns the wrong way at a stop, Spotator stops it and says so, and a full circle is the way round it.
+
 ## Where the heading comes from
 
 Spotator uses a location only when it is the station's own, precise one:
@@ -132,7 +153,7 @@ Each spot shows the call and frequency (or "(typed)" for a call you looked up), 
 ## Menus
 
 - **File:** Look Up a Call… (⌘L; Ctrl+L on Windows and Linux), ARCO Screen…, Spot Sources…, Settings…, Quit. On a Mac, Settings, Quit and About sit in the Spotator menu as usual.
-- **Rotator:** Connect/Disconnect, Turn to the Heading in the Box, Stop (Esc), Turn Automatically on AetherSDR Spot Clicks.
+- **Rotator:** Connect/Disconnect, Turn to the Heading in the Box, Stop (Esc), Beam Sweep…, Turn Automatically on AetherSDR Spot Clicks.
 - **Map:** the five zoom levels (⌘1–⌘5; Ctrl+1–5 on Windows and Linux), Zoom In, Zoom Out, Show Greyline and Theme.
 - **Window** (Mac) and **Help**.
 
@@ -192,7 +213,7 @@ uv venv --allow-existing && uv pip install -e '.[dev]'
 
 (On Windows, `.venv\Scripts\` in place of `.venv/bin/`.) The tests run Qt off-screen by themselves.
 
-The tests use no network, no real settings, cache or keychain: callbooks are faked, the rotator is a GS-232A simulator (`tests/sim.py`) on 127.0.0.1, and TCI, VNC and the DX cluster are local fake servers. On a Mac, two hotkey tests hold ⌃⌥⇧F19 for a moment. The OpenSSL check in `tests/test_vncauth.py` is skipped if OpenSSL's legacy provider is missing.
+The tests use no network, no real settings, cache or keychain: callbooks are faked, the rotator is a GS-232A simulator (`tests/sim.py`) on 127.0.0.1, and TCI, VNC and the DX cluster are local fake servers. The beam sweep tests use the simulator's ARCO-like motion (ramps, a 450° range and its choice of route, from measurements on a real ARCO) on a sped-up clock. On a Mac, two hotkey tests hold ⌃⌥⇧F19 for a moment. The OpenSSL check in `tests/test_vncauth.py` is skipped if OpenSSL's legacy provider is missing.
 
 The icon, `spotator/data/icon.png`, is drawn by `tools/make_icon.py` (`--icns` also makes a macOS `.icns`). The map data is built by `tools/build_mapdata.py`; see `spotator/data/NOTICE.md`.
 
@@ -201,6 +222,7 @@ The icon, `spotator/data/icon.png`, is drawn by `tools/make_icon.py` (`--icns` a
 - QRZ's `geoloc` field on many live records (the rules follow QRZ's XML specification). If a record has none, QRZ results warn rather than turn, and HamQTH is tried next.
 - Windows and Linux beyond the test suite.
 - Logging in to live DX cluster nodes and RBN (the parser follows AetherSDR's, which is in daily use), including what each node does when the same call logs in twice.
+- The beam sweep. It is tested against a simulator built from the ARCO's measured motion, but hasn't yet run on a real rotator.
 
 Reports welcome.
 

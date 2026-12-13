@@ -8,15 +8,22 @@ client when the operator clicks a spot, in two forms, one after the other
     clicked_on_spot:CALL,FREQ_HZ;
     rx_clicked_on_spot:TRX,CHANNEL,CALL,FREQ_HZ;
 
-A client needs no handshake to hear them: being connected is enough. The
-parsing here is pure. TciListener runs a websockets client in a thread and
-hands clicks to Qt as signals; it only listens and never sends a command.
+A client needs no handshake to hear them: being connected is enough. For the
+beam sweep it also reads two more that AetherSDR broadcasts to every client:
+
+    rx_smeter:TRX,DBM;          each slice's S-meter, every 200 ms
+    active_slice:TRX,LETTER;    the slice focused in AetherSDR (from 26.7.4)
+
+The parsing here is pure. TciListener runs a websockets client in a thread and
+hands what it hears to Qt as signals; it only listens and never sends a command.
 """
 
 from __future__ import annotations
 
+import math
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal
@@ -34,12 +41,39 @@ class SpotClick:
     trx: int | None = None
 
 
-def _parse_command(command: str) -> SpotClick | None:
+@dataclass(frozen=True)
+class Meter:
+    """One S-meter reading: rx_smeter:TRX,DBM; (or TRX,CHANNEL,DBM; from other servers)."""
+
+    trx: int
+    dbm: float
+
+
+@dataclass(frozen=True)
+class ActiveSlice:
+    """The slice focused in AetherSDR: active_slice:TRX,LETTER;"""
+
+    trx: int
+    letter: str
+
+
+Event = SpotClick | Meter | ActiveSlice
+
+
+def _parse_command(command: str) -> Event | None:
     name, sep, args = command.partition(":")
     if not sep:
         return None
     name = name.strip().lower()
     fields = [f.strip() for f in args.split(",")]
+    if name == "rx_smeter":
+        return _parse_meter(fields)
+    if name == "active_slice":
+        if not fields or not _digits(fields[0]):
+            return None
+        letter = fields[1] if len(fields) > 1 else ""
+        letter = letter.upper() if letter.isascii() and letter.isalnum() and len(letter) <= 2 else ""
+        return ActiveSlice(int(fields[0]), letter)
     if name == "clicked_on_spot" and len(fields) == 2:
         call, freq = fields
         trx = None
@@ -56,22 +90,48 @@ def _parse_command(command: str) -> SpotClick | None:
     return SpotClick(call=call, freq_hz=int(freq), trx=trx)
 
 
+def _parse_meter(fields: list[str]) -> Meter | None:
+    if len(fields) == 2:
+        trx, value = fields
+    elif len(fields) == 3 and fields[1] == "0":  # the main receiver only
+        trx, _channel, value = fields
+    else:
+        return None
+    if not _digits(trx) or not value.isascii():
+        return None
+    try:
+        dbm = float(value)
+    except ValueError:
+        return None
+    if not math.isfinite(dbm) or not -200.0 < dbm < 50.0:
+        return None
+    return Meter(int(trx), dbm)
+
+
 def _digits(text: str) -> bool:
     """ASCII 0-9 only: str.isdigit() also passes "²", which int() refuses."""
     return text.isascii() and text.isdigit()
 
 
-def parse_spot_clicks(message: str) -> list[SpotClick]:
-    """Every spot click in one TCI text message. A message may hold several ';'-ended commands."""
-    clicks: list[SpotClick] = []
+def parse_events(message: str) -> list[Event]:
+    """Every spot click, S-meter reading and focus change in one TCI text message.
+
+    A message may hold several ';'-ended commands; anything else is skipped.
+    """
+    events: list[Event] = []
     for command in message.split(";"):
         command = command.strip()
         if not command or len(command) > MAX_COMMAND_CHARS:
             continue
-        click = _parse_command(command)
-        if click is not None:
-            clicks.append(click)
-    return clicks
+        event = _parse_command(command)
+        if event is not None:
+            events.append(event)
+    return events
+
+
+def parse_spot_clicks(message: str) -> list[SpotClick]:
+    """Every spot click in one TCI text message."""
+    return [e for e in parse_events(message) if isinstance(e, SpotClick)]
 
 
 class ClickDeduper:
@@ -98,12 +158,16 @@ class ClickDeduper:
 
 
 class TciListener(QObject):
-    """Stays connected to a TCI server and reports spot clicks. Sends nothing.
+    """Stays connected to a TCI server and reports spot clicks and S-meter readings. Sends nothing.
 
     The socket lives in a worker thread; signals reach Qt receivers queued.
+    Each meter reading carries the time it arrived, on `clock`, the same
+    monotonic clock as the rotator's heading readings.
     """
 
     spotClicked = Signal(object)  # SpotClick
+    meterRead = Signal(int, float, float)  # trx, dBm, time it arrived
+    activeSlice = Signal(int, str)  # trx, letter
     statusChanged = Signal(str)
     connectedChanged = Signal(bool)
 
@@ -112,8 +176,9 @@ class TciListener(QObject):
     # Big enough for any text line; binary audio/IQ is never asked for.
     MAX_MESSAGE_BYTES = 1 << 20
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    def __init__(self, parent: QObject | None = None, clock: Callable[[], float] = time.monotonic) -> None:
         super().__init__(parent)
+        self._clock = clock
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.status = "Not connected"
@@ -157,9 +222,7 @@ class TciListener(QObject):
                         except TimeoutError:
                             continue
                         if isinstance(message, str):
-                            for click in parse_spot_clicks(message):
-                                if deduper.accept(click, time.monotonic()) and not stop.is_set():
-                                    self.spotClicked.emit(click)
+                            self._hand_on(message, deduper, stop)
             except (OSError, TimeoutError, WebSocketException, ValueError) as exc:
                 if stop.is_set():
                     break
@@ -174,6 +237,18 @@ class TciListener(QObject):
             if not stop.is_set():
                 say(f"TCI server at {url} closed the connection; reconnecting…")
                 stop.wait(self.BACKOFF_S[0])
+
+    def _hand_on(self, message: str, deduper: ClickDeduper, stop: threading.Event) -> None:
+        now = self._clock()
+        for event in parse_events(message):
+            if stop.is_set():
+                return
+            if isinstance(event, Meter):
+                self.meterRead.emit(event.trx, event.dbm, now)
+            elif isinstance(event, ActiveSlice):
+                self.activeSlice.emit(event.trx, event.letter)
+            elif deduper.accept(event, time.monotonic()):
+                self.spotClicked.emit(event)
 
     def _set_status(self, text: str) -> None:
         self.status = text
