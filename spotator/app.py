@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QByteArray, Qt, QTimer, Signal
+from PySide6.QtCore import QByteArray, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -28,6 +28,9 @@ from PySide6.QtGui import (
     QIcon,
     QIntValidator,
     QKeySequence,
+    QPainter,
+    QPen,
+    QPixmap,
     QShortcut,
 )
 from PySide6.QtWidgets import (
@@ -57,6 +60,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -68,7 +72,8 @@ from .hotkey import IS_MAC, HotkeyError, TurnHotkey, mac_combo
 from .lookupcache import LookupCache
 from .mapview import MapView, SpotMark
 from .settings import KM_PER_MILE, LEVEL_NAMES, AppSettings
-from .spotfeed import SpotFeed
+from .sources import CLUSTER, RBN
+from .spotfeed import LIVE, OFF, WAITING, SpotFeed
 from .sweeper import Sweeper
 from .sweepview import SweepWindow
 from .tci import SpotClick, TciListener
@@ -89,6 +94,8 @@ PANEL_WIDTH = 360
 CARD_COLORS = {"rotator": "#3d8bd4", "spot": "#d49a22", "recent": "#3fa66b"}
 """The side panel's card borders: blue, amber and green, clear on a light or a dark window."""
 START_LEVEL = LEVEL_NAMES.index("Country+")
+LIGHT_COLORS = {LIVE: "#2fb344", WAITING: "#e0a020", OFF: "#d64545"}
+"""The spot sources' lights: green, amber, red."""
 APP_NAME = "Spotator"
 REPO_URL = "https://github.com/sadkins0101/Spotator"
 
@@ -134,6 +141,20 @@ class Card(QFrame):
 
     def title(self) -> str:
         return self.heading.text()
+
+
+def light_icon(color: str, size: int = 12) -> QIcon:
+    """A round light, drawn at twice the size for sharp edges on a Retina screen."""
+    pixmap = QPixmap(size * 2, size * 2)
+    pixmap.setDevicePixelRatio(2)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setBrush(QColor(color))
+    p.setPen(QPen(QColor(color).darker(150), 1))
+    p.drawEllipse(QRectF(1, 1, size - 2, size - 2))
+    p.end()
+    return QIcon(pixmap)
 
 
 class ColorChoice(QWidget):
@@ -856,9 +877,22 @@ class MainWindow(QMainWindow):
         self.map_tunes = QCheckBox("Map clicks tune AetherSDR")
         self.map_tunes.setToolTip(MAP_TUNES_TIP)
         pinned.addWidget(self.map_tunes)
-        self.feed_status = AutoHideLabel("")
-        self.feed_status.setWordWrap(True)
-        pinned.addWidget(self.feed_status)
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        row.addWidget(QLabel("Spots:"))
+        self._light_icons = {state: light_icon(color) for state, color in LIGHT_COLORS.items()}
+        self.lights: dict[str, QToolButton] = {}
+        for kind in (CLUSTER, RBN):
+            light = QToolButton()
+            light.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            light.setAutoRaise(True)
+            light.setCursor(Qt.CursorShape.PointingHandCursor)
+            light.setFont(self.font())  # a Mac tool button's own is smaller than the label beside it
+            light.clicked.connect(lambda _=False, kind=kind: self._open_sources(kind))
+            self.lights[kind] = light
+            row.addWidget(light)
+        row.addStretch(1)
+        pinned.addLayout(row)
         row = QHBoxLayout()
         self.vnc_button = QPushButton("ARCO screen…")
         self.vnc_button.setToolTip("Show the rotator controller's own screen over VNC")
@@ -913,7 +947,7 @@ class MainWindow(QMainWindow):
         file_menu = bar.addMenu("File")
         self._action(file_menu, "Look Up a Call…", self._focus_lookup, "Ctrl+L")
         self.screen_action = self._action(file_menu, "ARCO Screen…", self._open_vnc)
-        self._action(file_menu, "Spot Sources…", self._open_sources)
+        self._action(file_menu, "Spot Sources…", lambda: self._open_sources())
         if not IS_MAC:  # on a Mac these two move to the app menu and would leave bare lines
             file_menu.addSeparator()
         self._action(file_menu, "Settings…", self._open_settings,
@@ -1029,8 +1063,12 @@ class MainWindow(QMainWindow):
         # A cluster or RBN mark clicked on the map is a spot click, as in AetherSDR.
         self.map.clusterSpotPicked.connect(self._on_map_mark)
         self.feed.marksChanged.connect(self.map.set_cluster_spots)
-        self.feed.statusChanged.connect(self.feed_status.setText)
-        self.sources_button.clicked.connect(self._open_sources)
+        self.feed.statusChanged.connect(self._refresh_lights)
+        self._lights_timer = QTimer(self)
+        self._lights_timer.timeout.connect(self._refresh_lights)
+        self._lights_timer.start(1000)  # a first spot turns a light green; a quiet spell turns it amber
+        self._refresh_lights()
+        self.sources_button.clicked.connect(lambda: self._open_sources())
         self.map.radiusChanged.connect(self._on_radius)
         self.level_buttons.idClicked.connect(self.map.set_level)
         self.radius.valueChanged.connect(lambda v: self.map.set_radius_km(self.cfg.from_unit(v)))
@@ -1588,11 +1626,26 @@ class MainWindow(QMainWindow):
         return (home[:2] if home else None), self.map.radius_km()
 
     # ── spot sources ──
-    def _open_sources(self) -> None:
+    def _refresh_lights(self, *_args: object) -> None:
+        """Cluster and RBN: green while their spots come in, amber while connecting or quiet, red when off."""
+        for kind, button in self.lights.items():
+            light = self.feed.light(kind)
+            text = f"{kind}: {light.text}"
+            tip = f"{light.tip}\nClick for Spot sources → {kind}."
+            if button.text() != text or button.toolTip() != tip or button.property("state") != light.state:
+                button.setText(text)
+                button.setToolTip(tip)
+                button.setIcon(self._light_icons[light.state])
+                button.setProperty("state", light.state)
+
+    def _open_sources(self, tab: str | None = None) -> None:
+        """tab: CLUSTER or RBN to show that tab; None leaves it as it was."""
         from .spotsources import SpotSourcesWindow
 
         if self._sources is None:
             self._sources = SpotSourcesWindow(self.feed, self)
+        if tab is not None:
+            self._sources.tabs.setCurrentWidget(self._sources.feed_tabs[tab])
         self._sources.show()
         self._sources.raise_()
         self._sources.activateWindow()

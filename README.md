@@ -195,6 +195,14 @@ AetherSDR tells TCI programs only about the spot you click, so for the rest of t
 
 Nothing connects until you enter a callsign and press **Connect**, or turn on Auto-Connect.
 
+**Spots: Cluster, RBN** at the bottom right of the main window shows at a glance whether each kind of spot is coming in, so coming back to Spotator you can see whether you need to connect:
+
+- **Green, live:** one of its spots came in within the last 5 minutes, on a connection that's still up. A skimmer's spot counts as RBN whichever tab it came in on, so RBN can be live through a cluster that carries it.
+- **Amber:** its tab is connecting, retrying after a drop, or connected with no spots yet or none lately. A cluster sends RBN spots only when asked (`SET/SKIMMER`), so an RBN tab on a cluster stays amber without it.
+- **Red, off:** nothing that could bring them is connected. The tooltip says whether Auto-Connect is on.
+
+Each says its state in words too, and its tooltip has the details. Click one to open Spot sources at its tab.
+
 Each call goes on the map once, at the best position known for it:
 
 1. **Filled mark:** where a callbook places the station, or a grid square the spot carries (GoCluster's grid column, the DX side of a propagation report such as `EN61<ES>FN31`, or a lone grid in the comment).

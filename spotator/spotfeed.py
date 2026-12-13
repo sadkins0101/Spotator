@@ -73,6 +73,10 @@ MAX_MARKS = 600
 MAX_REMEMBERED = 5000
 CONSOLE_LINES = 500
 PUBLISH_MS = 1000
+LIVE_S = 300.0
+"""A kind of spot (Cluster or RBN) is live while one of its spots has come in this recently."""
+LIVE, WAITING, OFF = "live", "waiting", "off"
+"""The main window's light for each kind of spot: green, amber, red."""
 
 _GRID_TOKEN = re.compile(r"(?<![A-Za-z0-9])([A-Ra-r]{2}[0-9]{2}(?:[A-Xa-x]{2})?)(?![A-Za-z0-9])")
 _PROP_REPORT = re.compile(
@@ -108,6 +112,16 @@ class FeedSpot:
 
 
 @dataclass(frozen=True)
+class Light:
+    """How one kind of spot is doing, for the main window: state is LIVE, WAITING or OFF;
+    text is a word or two beside the light; tip says it all, for its tooltip."""
+
+    state: str
+    text: str
+    tip: str
+
+
+@dataclass(frozen=True)
 class ClusterMark:
     """One call on the map, as of its newest spot that passes the filters."""
 
@@ -124,6 +138,16 @@ class ClusterMark:
     basis: str
     spotter: str
     comment: str
+
+
+def _sentence(text: str) -> str:
+    """A client's status as a sentence: "Connecting to x…" stays as it is; others get a full stop."""
+    return text if text.endswith(("…", ".", "?", "!")) else text + "."
+
+
+def _ago(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    return f"{seconds} s" if seconds < 90 else f"{round(seconds / 60)} min"
 
 
 def spot_grid(spot: DxSpot) -> tuple[str, str] | None:
@@ -184,6 +208,8 @@ class SpotFeed(QObject):
             self.clients[name] = client
             self.console[name] = deque(maxlen=CONSOLE_LINES)
         self.spots: dict[str, FeedSpot] = {}
+        self.last_spot: dict[str, tuple[float, str]] = {}
+        """Each kind's (CLUSTER, RBN) latest spot kept: (when, the tab it came in on)."""
         self.positions: dict[str, Position] = {}
         self._asked: set[str] = set()
         self._unsaved: set[str] = set()
@@ -253,6 +279,44 @@ class SpotFeed(QObject):
         parts = [f"{name}: {c.status}" for name, c in self.clients.items() if c.wanted]
         return " · ".join(parts)
 
+    def light(self, kind: str) -> Light:
+        """Whether spots of this kind (CLUSTER or RBN) are coming in: LIVE when one came in the last
+        LIVE_S on a connection that's still up; WAITING while its tab connects, retries, or is up
+        with none lately; OFF when nothing that could bring them is connected."""
+        own, f = self.clients[kind], self.feeds[kind]
+        heard = self.last_spot.get(kind)
+        now = self._now()
+        if heard is not None and now - heard[0] <= LIVE_S and self.clients[heard[1]].wanted:
+            via = "" if heard[1] == kind else f", through the {heard[1]} connection"
+            tip = f"{kind}: live{via}. The last spot came {_ago(now - heard[0])} ago."
+            return Light(LIVE, "live", tip + self._hidden(kind))
+        if own.wanted:
+            if own.connected:
+                text = "no spots yet" if heard is None else "quiet"
+                tip = (f"{kind}: {_sentence(own.status)} " +
+                       ("No spots yet." if heard is None else
+                        f"No {kind} spots for {_ago(now - heard[0])}."))
+                if kind == RBN:
+                    tip += " A cluster sends RBN spots only when asked (SET/SKIMMER, under Startup Commands)."
+            else:
+                text = "retrying" if "retrying" in own.status else "connecting"
+                tip = f"{kind}: {_sentence(own.status)}"
+            return Light(WAITING, text, tip + self._hidden(kind))
+        if f.auto_connect and f.login and f.host.strip():
+            auto = "Auto-connect is on, so it connects each time Spotator starts; press Connect to connect now."
+        elif f.auto_connect:
+            auto = "Auto-connect is on, but it needs a callsign and a server first."
+        else:
+            auto = "Auto-connect is off: press Connect each time, or tick Auto-Connect."
+        tip = f"{kind}: not connected. {auto}"
+        if kind == RBN and self.clients[CLUSTER].wanted:
+            tip += " The Cluster connection isn't bringing RBN spots either."
+        return Light(OFF, "off", tip)
+
+    def _hidden(self, kind: str) -> str:
+        shown = self.filter.show_rbn if kind == RBN else self.filter.show_cluster
+        return "" if shown else f" {kind} spots are hidden on the map (Spot sources → Map)."
+
     def _publish_status(self, *_args: object) -> None:
         self.statusChanged.emit(self.status_text())
 
@@ -274,6 +338,7 @@ class SpotFeed(QObject):
         if feed == RBN and source != RBN:
             return
         now = self._now()
+        self.last_spot[source] = (now, feed)
         if source == RBN:
             if not self._refresh_repeat(source, spot, now):
                 self._rbn_queue.append((spot, now))

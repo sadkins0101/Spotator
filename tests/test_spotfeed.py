@@ -19,6 +19,11 @@ from spotator.spotfeed import (
     REFINE_GAP_S,
     REFINE_PER_DAY,
     REFINE_PER_HOUR,
+    LIVE,
+    LIVE_S,
+    OFF,
+    WAITING,
+    Light,
     SpotFeed,
     position_from_spot,
     spot_grid,
@@ -397,3 +402,52 @@ def test_settings_load_at_start():
         assert feed.feeds[CLUSTER].callsign == "N0CALL"
     finally:
         feed.shutdown()
+
+
+# ── the main window's lights ──
+
+
+def test_a_light_for_each_kind_of_spot(feed_factory):
+    feed = feed_factory()
+    cluster, rbn = feed.clients[CLUSTER], feed.clients[RBN]
+    light = feed.light(CLUSTER)
+    assert (light.state, light.text) == (OFF, "off")
+    assert light.tip == "Cluster: not connected. Auto-connect is off: press Connect each time, or tick Auto-Connect."
+    feed.feeds[CLUSTER].auto_connect = True
+    assert feed.light(CLUSTER).tip.endswith("Auto-connect is on, but it needs a callsign and a server first.")
+    feed.feeds[CLUSTER].callsign = "N0CALL"
+    assert "Auto-connect is on, so it connects each time Spotator starts" in feed.light(CLUSTER).tip
+
+    cluster._wanted, cluster.status = True, "Connecting to 127.0.0.1:7300…"
+    assert feed.light(CLUSTER) == Light(WAITING, "connecting", "Cluster: Connecting to 127.0.0.1:7300…")
+    cluster.status = "No answer from 127.0.0.1:7300; retrying in 10 s"
+    assert feed.light(CLUSTER) == Light(WAITING, "retrying", "Cluster: No answer from 127.0.0.1:7300; retrying in 10 s.")
+    cluster._connected, cluster.status = True, "Logged in to 127.0.0.1 as N0CALL"
+    assert feed.light(CLUSTER) == Light(WAITING, "no spots yet", "Cluster: Logged in to 127.0.0.1 as N0CALL. No spots yet.")
+    assert feed.light(RBN).state == OFF
+    assert feed.light(RBN).tip.endswith("The Cluster connection isn't bringing RBN spots either.")
+
+    feed._on_spot(CLUSTER, spot("DL1ABC"))
+    assert feed.light(CLUSTER) == Light(LIVE, "live", "Cluster: live. The last spot came 0 s ago.")
+    assert feed.light(RBN).state == OFF  # a person's spot isn't an RBN one
+    feed._on_spot(CLUSTER, spot("JA1ABC", spotter="K1TTT-#"))  # a skimmer's, through a cluster that carries RBN
+    assert feed.light(RBN) == Light(LIVE, "live", "RBN: live, through the Cluster connection. The last spot came 0 s ago.")
+    feed.clock.t += 120
+    assert feed.light(CLUSTER).tip == "Cluster: live. The last spot came 2 min ago."
+
+    feed.clock.t += LIVE_S
+    light = feed.light(CLUSTER)
+    assert (light.state, light.text) == (WAITING, "quiet") and light.tip.endswith("No Cluster spots for 7 min.")
+    assert feed.light(RBN).state == OFF
+    feed.filter.show_cluster = False
+    assert feed.light(CLUSTER).tip.endswith(" Cluster spots are hidden on the map (Spot sources → Map).")
+
+    rbn._wanted, rbn._connected, rbn.status = True, True, "Logged in to 127.0.0.1 as N0CALL-2"
+    light = feed.light(RBN)
+    assert (light.state, light.text) == (WAITING, "quiet")  # its last spot came long ago, through the cluster
+    assert "SET/SKIMMER" in light.tip
+    feed._on_spot(RBN, spot("VK2ABC", spotter="W3LPL-#"))
+    assert feed.light(RBN).tip == "RBN: live. The last spot came 0 s ago."
+    feed._on_spot(CLUSTER, spot("G0ABC"))
+    cluster._wanted = cluster._connected = False  # disconnected: off at once, however recent its last spot
+    assert feed.light(CLUSTER).state == OFF

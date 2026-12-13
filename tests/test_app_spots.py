@@ -30,10 +30,21 @@ def node():
     n.close()
 
 
-def test_nothing_connects_at_start_and_the_status_line_stays_hidden(window_factory):  # noqa: F811
+def test_nothing_connects_at_start_and_both_lights_say_so(window_factory):  # noqa: F811
     w = window_factory()
     assert not any(c.wanted for c in w.feed.clients.values())
-    assert w.feed_status.isHidden()
+    for kind in (CLUSTER, RBN):
+        light = w.lights[kind]
+        assert light.text() == f"{kind}: off" and light.property("state") == "off"
+        assert light.isVisibleTo(w)
+        assert light.toolTip().startswith(f"{kind}: not connected. Auto-connect is off")
+        assert light.toolTip().endswith(f"Click for Spot sources → {kind}.")
+    w.lights[RBN].click()  # opens Spot sources at that tab
+    assert w._sources.isVisible() and w._sources.tabs.currentWidget() is w._sources.feed_tabs[RBN]
+    w.lights[CLUSTER].click()
+    assert w._sources.tabs.currentWidget() is w._sources.feed_tabs[CLUSTER]
+    w.sources_button.click()  # the button leaves the tab as it was
+    assert w._sources.tabs.currentWidget() is w._sources.feed_tabs[CLUSTER]
 
 
 def test_a_cluster_mark_clicked_is_looked_up_and_turns_like_an_aethersdr_click(rotator_window):  # noqa: F811
@@ -257,7 +268,9 @@ def test_spot_sources_window_connects_logs_in_and_saves(window_factory, node, wa
     assert wait_until(lambda: node.received == b"N0CALL-2\r\n")
     assert tab.connect_button.text() == "Disconnect"
     assert "Welcome to the test node" in tab.console.toPlainText()
-    assert wait_until(lambda: "Cluster: Logged in" in w.feed_status.text())
+    light = w.lights[CLUSTER]
+    assert wait_until(lambda: light.text() == "Cluster: no spots yet")  # amber: logged in, nothing yet
+    assert light.property("state") == "waiting" and "Logged in to 127.0.0.1 as N0CALL-2" in light.toolTip()
     saved = sources.load_feed(CLUSTER)
     assert (saved.host, saved.port, saved.callsign, saved.ssid) == ("127.0.0.1", node.port, "N0CALL", 2)
     assert saved.history[0] == f"127.0.0.1:{node.port}"
@@ -269,10 +282,20 @@ def test_spot_sources_window_connects_logs_in_and_saves(window_factory, node, wa
     assert "> sh/dx 5" in tab.console.toPlainText()
     node.send((SPOT + "\r\n").encode())
     assert wait_until(lambda: "JA1ABC" in w.feed.spots)
+    # A skimmer's spot (W3LPL-#): the RBN light goes green, through this cluster; the Cluster one waits for a
+    # person's spot.
+    rbn_light = w.lights[RBN]
+    assert wait_until(lambda: rbn_light.text() == "RBN: live", 3000)
+    assert "through the Cluster connection" in rbn_light.toolTip()
+    assert light.text() == "Cluster: no spots yet"
+    node.send(b"DX de K1ABC:     14200.0  JA2ABC       59 in CT                     1824Z\r\n")  # a person's
+    assert wait_until(lambda: light.text() == "Cluster: live", 3000) and light.property("state") == "live"
 
     tab.connect_button.click()
     assert wait_until(lambda: node.received.endswith(b"bye\r\n"))
-    assert tab.connect_button.text() == "Connect" and w.feed_status.isHidden()
+    assert tab.connect_button.text() == "Connect"
+    assert wait_until(lambda: light.text() == "Cluster: off", 3000)
+    assert rbn_light.text() == "RBN: off"  # its spots came through the cluster, now gone
 
 
 def test_the_server_list_offers_presets_and_takes_a_typed_host_and_port(window_factory, node, warnings):  # noqa: F811,E501
