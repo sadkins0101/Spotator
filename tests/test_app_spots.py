@@ -33,15 +33,34 @@ def test_nothing_connects_at_start_and_the_status_line_stays_hidden(window_facto
     assert w.feed_status.isHidden()
 
 
-def test_a_cluster_mark_is_looked_up_like_a_typed_call_and_never_turns(rotator_window):  # noqa: F811
+def test_a_cluster_mark_clicked_is_looked_up_and_turns_like_an_aethersdr_click(rotator_window):  # noqa: F811
     w, sim = rotator_window(auto_turn=True)
     w.map.clusterSpotPicked.emit("G0CALL", 14_025_000)
-    assert wait_until(lambda: w.heading_box.text() == "52")
-    entry = w._entries["G0CALL"]
-    assert not entry.from_tci and not entry.auto_pending
-    assert w.recent_row(0)[4] == "14.025"
+    assert wait_until(lambda: "M052" in sim.commands(), 3000)
+    assert w.heading_box.text() == "52" and w._entries["G0CALL"].clicked
+    assert w.turn_note.text() == "Turned automatically to 052° for G0CALL, short path."
+    assert w.recent_row(0)[4] == "14.025" and w.recent_row(0)[3] == "✓ 052°"
+
+
+def test_a_cluster_mark_with_no_callbook_heading_never_turns(rotator_window):  # noqa: F811
+    # Wherever the mark sits (its country's centre, say), only the lookup gives a heading.
+    w, sim = rotator_window(auto_turn=True)
+    w.map.clusterSpotPicked.emit("ZS6CALL", 14_025_000)
+    assert wait_until(lambda: w._selected == "ZS6CALL" and not w._entries["ZS6CALL"].pending)
+    assert "No heading for ZS6CALL, so the rotator will not turn." in w.warning.text()
+    assert w.turn_note.text().startswith("Not turned automatically: no heading for ZS6CALL")
     wait_until(lambda: False, 300)
     assert not moves(sim)
+
+
+def test_a_cluster_mark_clicked_waits_for_turn_when_auto_is_off(rotator_window):  # noqa: F811
+    w, sim = rotator_window(auto_turn=False)
+    w.map.clusterSpotPicked.emit("G0CALL", 14_025_000)
+    assert wait_until(lambda: w.heading_box.text() == "52")
+    wait_until(lambda: False, 300)
+    assert not moves(sim)
+    w.turn_button.click()
+    assert wait_until(lambda: "M052" in sim.commands(), 3000)
 
 
 def test_feed_marks_reach_the_map(window_factory):  # noqa: F811

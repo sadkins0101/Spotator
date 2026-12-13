@@ -157,8 +157,8 @@ class SpotEntry:
     freq_hz: int | None
     when: float
     result: LookupResult | None = None
-    from_tci: bool = False
-    """Clicked in AetherSDR, not typed: only these may turn automatically."""
+    clicked: bool = False
+    """Clicked in AetherSDR or on the map, not typed: only these may turn automatically."""
     long_path: bool = False
     turned_deg: int | None = None
     """The heading last turned to from this entry, for the history."""
@@ -459,8 +459,8 @@ class SettingsDialog(QDialog):
             "it works from any app, AetherSDR included, and needs no permissions; elsewhere it "
             "works while this window is in front."))
         form.addRow(self._note(
-            "\"Turn automatically on AetherSDR spot clicks\" is in the main window and the Rotator "
-            "menu. With it on, each spot clicked in AetherSDR that resolves to a heading turns the "
+            "\"Turn automatically on spot clicks\" is in the main window and the Rotator menu. With "
+            "it on, each spot clicked in AetherSDR or on the map that resolves to a heading turns the "
             "rotator at once, the short way; a spot with no heading never turns."))
         return page
 
@@ -684,10 +684,11 @@ class MainWindow(QMainWindow):
         self.turn_note = AutoHideLabel("")
         self.turn_note.setWordWrap(True)
         v.addWidget(self.turn_note)
-        self.auto_turn = QCheckBox("Turn automatically on AetherSDR spot clicks")
+        self.auto_turn = QCheckBox("Turn automatically on spot clicks")
         self.auto_turn.setToolTip(
-            "When a spot clicked in AetherSDR resolves to a heading, turn straight away (short "
-            "path). A spot with no heading never turns. Typed lookups always wait for Turn.")
+            "When a spot clicked in AetherSDR or on the map resolves to a heading, turn straight "
+            "away (short path). The heading comes from the callbook, never from where the map "
+            "placed the spot; a spot with no heading never turns. Typed lookups always wait for Turn.")
         v.addWidget(self.auto_turn)
         self.hotkey_label = AutoHideLabel("")
         self.hotkey_label.setWordWrap(True)
@@ -841,7 +842,7 @@ class MainWindow(QMainWindow):
         rotator.addSeparator()
         self._action(rotator, "Beam Sweep…", self._open_sweep)
         rotator.addSeparator()
-        self.auto_turn_action = self._action(rotator, "Turn Automatically on AetherSDR Spot Clicks",
+        self.auto_turn_action = self._action(rotator, "Turn Automatically on Spot Clicks",
                                              checkable=True)
         self.auto_turn_action.toggled.connect(self.auto_turn.setChecked)
         self.auto_turn.toggled.connect(self.auto_turn_action.setChecked)
@@ -932,7 +933,8 @@ class MainWindow(QMainWindow):
         self.hotkey.activated.connect(self._on_hotkey)
         self.map.headingPicked.connect(self._on_map_heading)
         self.map.spotPicked.connect(self._select)
-        self.map.clusterSpotPicked.connect(lambda call, hz: self._add_spot(call, hz))
+        # A cluster or RBN mark clicked on the map is a spot click, as in AetherSDR.
+        self.map.clusterSpotPicked.connect(lambda call, hz: self._add_spot(call, hz, clicked=True))
         self.feed.marksChanged.connect(self.map.set_cluster_spots)
         self.feed.statusChanged.connect(self.feed_status.setText)
         self.sources_button.clicked.connect(self._open_sources)
@@ -1172,7 +1174,7 @@ class MainWindow(QMainWindow):
 
     # ── spots ──
     def _on_spot_click(self, click: SpotClick) -> None:
-        self._add_spot(click.call, click.freq_hz, from_tci=True)
+        self._add_spot(click.call, click.freq_hz, clicked=True)
 
     def _manual_lookup(self) -> None:
         call = self.lookup_edit.text().strip().upper()
@@ -1181,10 +1183,10 @@ class MainWindow(QMainWindow):
         self._add_spot(call, None)
         self.lookup_edit.clear()
 
-    def _add_spot(self, call: str, freq_hz: int | None, from_tci: bool = False) -> None:
+    def _add_spot(self, call: str, freq_hz: int | None, clicked: bool = False) -> None:
         for other in self._entries.values():
             other.auto_pending = False  # only the latest click may turn by itself
-        entry = SpotEntry(call, freq_hz, time.time(), from_tci=from_tci, auto_pending=from_tci)
+        entry = SpotEntry(call, freq_hz, time.time(), clicked=clicked, auto_pending=clicked)
         self._entries[call] = entry
         if call in self._order:
             self._order.remove(call)

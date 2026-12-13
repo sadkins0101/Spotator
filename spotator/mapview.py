@@ -865,5 +865,5 @@ def cluster_tip(mark: ClusterMark, now: float) -> str:
     lines.append(f"Position: {mark.basis}")
     if mark.approx:
         lines.append("Placed by its country only: it may be far from here.")
-    lines.append("Click to look it up; only a callbook position gives a heading.")
+    lines.append("Click to look it up, as for a spot clicked in AetherSDR; the heading comes from the callbook.")
     return "\n".join(lines)

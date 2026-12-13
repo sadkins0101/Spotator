@@ -9,8 +9,9 @@ Each spot goes on the map at the best position known for its call:
 3. the centre of the call's country from its prefix (cty.dat), drawn as a
    hollow, dashed marker because it can be a thousand miles out.
 
-None of these turn the rotator. A spot picked on the map is looked up like a
-typed call, and only a callbook position gives a heading.
+Where a mark sits never turns the rotator. A mark clicked on the map is a spot
+click, as in AetherSDR: the main window looks the call up, and only the
+callbook's answer gives a heading (and, with auto-turn on, turns).
 
 Busy feeds send hundreds of spots a minute, so: repeats of a call on a band
 within a minute only refresh it; RBN spots are taken at its rate limit; the

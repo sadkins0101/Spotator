@@ -107,7 +107,7 @@ Every way of turning goes to the heading in the **Turn to** box:
 
 - **Turn**, or Return in the box.
 - **The Turn hotkey.** On a Mac it works from any app, AetherSDR included, using the system's hotkey registration (no Accessibility permission needed). On Windows and Linux it works while Spotator's window is in front, for now.
-- **Turn automatically on AetherSDR spot clicks** (off by default). Only the latest click turns, along the short path. Typed lookups always wait for Turn, and a spot with no trustworthy heading never turns.
+- **Turn automatically on spot clicks** (off by default): spots clicked in AetherSDR, and cluster and RBN marks clicked on the map. Only the latest click turns, along the short path. Typed lookups always wait for Turn, and a spot with no trustworthy heading never turns.
 - **Double-click a row** in *Last 10 spots* to turn back to it.
 
 If nothing can be turned (empty box, rotator not connected), Spotator says why, and beeps too when the turn came from the hotkey, auto-turn or the history, since you may be looking elsewhere. **Stop** (or Esc) stops the rotator whoever started the turn.
@@ -130,7 +130,7 @@ Safety:
 - A sweep starts only when you press **Start Sweep**.
 - **Stop** or **Esc**, in either window, stops the rotator. So do closing the sweep window, quitting, and disconnecting or changing the rotator's address in Settings mid-sweep.
 - Spotator also stops the rotator if the heading leaves the planned path (an end stop, the front panel or another program), if the rotator hasn't moved 6 s after a turn, or if the S-meter readings stop for 5 s. If the connection is lost, no Stop can be sent, and Spotator says so.
-- While a sweep runs, AetherSDR spot clicks don't turn the rotator. **Turn** and the hotkey still do, and end the sweep.
+- While a sweep runs, spot clicks (in AetherSDR or on the map) don't turn the rotator. **Turn** and the hotkey still do, and end the sweep.
 
 How it moves: the controller picks the way round, so every turn Spotator sends is less than 180° ahead in the direction it wants, and the next one goes out before the rotator reaches the last, so it doesn't slow down. A full circle runs from south to south through north, starting from the anticlockwise end. That suits a rotator centred on north with its end stops near south, as on the tested ARCO. A sector across the end stops can only be swept from one side of the overlap: if the rotator turns the wrong way at a stop, Spotator stops it and says so, and a full circle is the way round it.
 
@@ -153,7 +153,7 @@ Each spot shows the call and frequency (or "(typed)" for a call you looked up), 
 ## Menus
 
 - **File:** Look Up a Call… (⌘L; Ctrl+L on Windows and Linux), ARCO Screen…, Spot Sources…, Settings…, Quit. On a Mac, Settings, Quit and About sit in the Spotator menu as usual.
-- **Rotator:** Connect/Disconnect, Turn to the Heading in the Box, Stop (Esc), Beam Sweep…, Turn Automatically on AetherSDR Spot Clicks.
+- **Rotator:** Connect/Disconnect, Turn to the Heading in the Box, Stop (Esc), Beam Sweep…, Turn Automatically on Spot Clicks.
 - **Map:** the five zoom levels (⌘1–⌘5; Ctrl+1–5 on Windows and Linux), Zoom In, Zoom Out, Show Greyline and Theme.
 - **Window** (Mac) and **Help**.
 
@@ -189,7 +189,7 @@ Each call goes on the map once, at the best position known for it:
 
 While spots are on the map, Spotator looks them up in your callbook for a better position, slowly: one call at a time, at most one every 5 seconds, only calls inside the map's current radius, country-only ones and the newest first. A busy RBN feed sends far more calls than that; most stay where their prefix puts them.
 
-**These marks never turn the rotator.** Click one to look the call up, as if you had typed it with its frequency; only a callbook position gives a heading, and it waits for **Turn**. Hover over a mark to see who spotted it, when, and how its position was found.
+**Click a mark** to treat it like a spot clicked in AetherSDR: Spotator looks the call up in QRZ or HamQTH, shows it under Spot with its heading, and adds it to the history. Press **Turn**, or with *Turn automatically on spot clicks* on, it turns by itself. The heading always comes from the lookup, never from where the mark sits: a mark placed by its country, or a call the callbook can't place precisely, gives no heading and never turns. Hover over a mark to see who spotted it, when, and how its position was found.
 
 ## microHAM ARCO screen (VNC)
 

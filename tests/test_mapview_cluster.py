@@ -116,7 +116,7 @@ def test_the_tooltip_says_how_rough_the_position_is():
     assert tip.splitlines()[0] == "VE3ABC  ·  14,025.0 kHz (20m)  ·  RBN, 3 min ago"
     assert "de W3LPL-#: CW 20 dB" in tip
     assert "Position: centre of Canada" in tip and "may be far from here" in tip
-    assert "only a callbook position gives a heading" in tip
+    assert "the heading comes from the callbook" in tip
     assert "far from here" not in cluster_tip(mark("K1ABC", 42.0, -80.0), NOW)
 
 
