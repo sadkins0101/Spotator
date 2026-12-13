@@ -178,6 +178,29 @@ def test_spots_fade_but_the_newest_and_selected_stay_solid():
     assert view.spot_alpha(middle) == 1.0
 
 
+def test_spot_colours_can_be_chosen_and_otherwise_follow_the_theme():
+    view = make_view()
+    view.set_greyline(False)
+    view.set_spots([SpotMark("G0CALL", 51.5, -0.1, 1.0)])
+    view.set_selected("G0CALL")
+
+    def count(name: str) -> int:
+        image = render(view)
+        return sum(image.pixelColor(x, y).name() == name
+                   for x in range(0, image.width(), 2) for y in range(0, image.height(), 2))
+
+    assert view.spot_color("selected").name() == themes.DARK.selected
+    assert count("#ff00ff") == 0
+    view.set_spot_colors(selected="#ff00ff")
+    assert view.spot_color("selected").name() == "#ff00ff"
+    assert view.spot_color("spot").name() == themes.DARK.spot  # not chosen: the theme's
+    assert count("#ff00ff") > 20  # the spot and its line
+    view.set_theme(themes.LIGHT)
+    assert view.spot_color("selected").name() == "#ff00ff"  # kept in every theme
+    view.set_spot_colors()
+    assert view.spot_color("selected").name() == themes.LIGHT.selected
+
+
 def _greyline_alpha_at_centre(view, when):
     view._now = lambda: when.timestamp()
     view._greyline_key = None

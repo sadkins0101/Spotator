@@ -148,6 +148,7 @@ class MapView(QWidget):
         self._cache_key: tuple | None = None
         self._wheel = 0
         self._theme = themes.DARK
+        self._spot_colors: dict[str, str] = {}
         self._beam_deg: float | None = None
         self._fade_s = 0.0
         self._greyline_on = False
@@ -247,6 +248,19 @@ class MapView(QWidget):
 
     def theme(self) -> themes.MapTheme:
         return self._theme
+
+    def set_spot_colors(self, spot: str = "", selected: str = "") -> None:
+        """AetherSDR spots and the selected one, "#rrggbb"; "" for the theme's colour.
+        Cluster and RBN marks carry their own colour (ClusterMark.color)."""
+        colors = {name: c for name, c in (("spot", spot), ("selected", selected)) if c}
+        if colors != self._spot_colors:
+            self._spot_colors = colors
+            self.update()
+
+    def spot_color(self, name: str) -> QColor:
+        """ "spot" or "selected": the user's colour, else the theme's."""
+        chosen = self._spot_colors.get(name)
+        return QColor(chosen) if chosen else self._theme.color(name)
 
     def set_greyline(self, on: bool, opacity: float | None = None) -> None:
         """Night shading, opacity 0-1 where the night is darkest."""
@@ -638,7 +652,7 @@ class MapView(QWidget):
         if selected is not None:
             pt, inside = self._spot_point(centre, r_px, scale, selected)
             bearing = geo.bearing_of_xy(*self._xy(selected.lat, selected.lon))
-            color = self._theme.color("selected")
+            color = self.spot_color("selected")
             if self._long_path:
                 p.setPen(_pen(color, 2.0, Qt.PenStyle.DashLine))
                 p.drawLine(centre, self._ray_end(centre, r_px, (bearing + 180.0) % 360.0))
@@ -726,7 +740,7 @@ class MapView(QWidget):
         return super().event(event)
 
     def _faded(self, name: str, alpha: float) -> QColor:
-        color = self._theme.color(name)
+        color = self.spot_color(name)
         color.setAlphaF(alpha)
         return color
 

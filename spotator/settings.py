@@ -8,6 +8,7 @@ Keychain, Windows Credential Locker, Secret Service on Linux).
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 import keyring
@@ -22,6 +23,7 @@ STORE_NAME = "spotator"
 """Names the settings file, the keychain service and the cache folder."""
 KEYRING_SERVICE = STORE_NAME
 KM_PER_MILE = 1.609344
+_HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 
 LEVEL_NAMES = ("Local", "State", "Country", "Country+", "World")
 # Radius of each zoom level, km: 25, 250, 1,500 and 4,000 miles, and the far
@@ -56,6 +58,10 @@ class AppSettings:
     """Percent, where the night is darkest."""
     spot_fade_min: int = 30
     """Older spots fade to a ghost over this many minutes; 0 keeps them solid."""
+    spot_color: str = ""
+    """AetherSDR spots on the map, "#rrggbb"; "" for the map theme's colour."""
+    selected_color: str = ""
+    """The selected spot and its line, "#rrggbb"; "" for the map theme's colour."""
     antenna: str = antennas.DEFAULT
     """A key in antennas.ANTENNAS."""
     beam_deg: int = 60
@@ -97,6 +103,10 @@ def load() -> AppSettings:
         v = number(key, default)
         return v if 1 <= v <= 65535 else default  # a hand-edited 70000 must not stop the app starting
 
+    def color(key: str) -> str:
+        v = text(key, "").strip()
+        return v.lower() if _HEX_COLOR.fullmatch(v) else ""  # a hand-edited "red" means the theme's
+
     levels = []
     for i, default in enumerate(DEFAULT_LEVELS_KM):
         try:
@@ -121,6 +131,8 @@ def load() -> AppSettings:
         greyline=text("map/greyline", "true").lower() not in ("false", "0"),
         greyline_opacity=max(10, min(90, number("map/greyline_opacity", d.greyline_opacity))),
         spot_fade_min=max(0, min(24 * 60, number("map/spot_fade_min", d.spot_fade_min))),
+        spot_color=color("map/spot_color"),
+        selected_color=color("map/selected_color"),
         antenna=text("antenna/type", d.antenna),
         beam_deg=max(antennas.MIN_DEG, min(antennas.MAX_DEG, number("antenna/beam_deg", d.beam_deg))),
     )
@@ -146,6 +158,8 @@ def save(a: AppSettings) -> None:
     s.setValue("map/greyline", "true" if a.greyline else "false")
     s.setValue("map/greyline_opacity", a.greyline_opacity)
     s.setValue("map/spot_fade_min", a.spot_fade_min)
+    s.setValue("map/spot_color", a.spot_color)
+    s.setValue("map/selected_color", a.selected_color)
     s.setValue("antenna/type", a.antenna)
     s.setValue("antenna/beam_deg", a.beam_deg)
     s.sync()

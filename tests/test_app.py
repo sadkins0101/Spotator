@@ -6,7 +6,7 @@ from conftest import wait_until
 from test_rotator_link import ARCO_LIKE, SimThread
 
 import spotator
-from spotator import app, settings
+from spotator import app, settings, sources, themes
 from spotator.app import MAX_RECENT, RECENT_COLUMNS, MainWindow, SettingsDialog, _freq_text, _mhz_text
 from spotator.callbook import Callbook, Credentials
 from spotator.tci import SpotClick
@@ -400,6 +400,47 @@ def test_settings_dialog_keeps_the_hotkey_and_auto_turn(window_factory):
     dialog.hotkey.clear()
     assert dialog.result_settings().turn_hotkey == ""
     assert dialog.hotkey_check.text() == "No hotkey."
+
+
+def test_spot_colours_in_settings_reach_the_map_and_the_spot_sources(window_factory):
+    w = window_factory()
+    assert (w.cfg.spot_color, w.cfg.selected_color) == ("", "")
+    dialog = SettingsDialog(w.cfg, w, {n: f.color for n, f in w.feed.feeds.items()})
+    assert dialog.spot_color.color() == themes.resolve(w.cfg.theme).spot  # the theme's, to start
+    assert not dialog.spot_color.reset.isEnabled()
+    assert {k: v.lower() for k, v in dialog.feed_colors().items()} == {"Cluster": "#d2b48c", "RBN": "#4488ff"}
+    dialog.theme.setCurrentIndex(dialog.theme.findData(themes.LIGHT.key))
+    assert dialog.spot_color.color() == themes.LIGHT.spot  # a default follows the theme picked
+
+    dialog.spot_color.set_value("#00FF00")
+    dialog.selected_color.set_value("#ff00ff")
+    dialog.rbn_color.set_value("#123456")
+    assert dialog.spot_color.reset.isEnabled()
+    result = dialog.result_settings()
+    assert (result.spot_color, result.selected_color) == ("#00ff00", "#ff00ff")
+    settings.save(result)
+    assert (settings.load().spot_color, settings.load().selected_color) == ("#00ff00", "#ff00ff")
+
+    w._open_sources()
+    w.cfg = result
+    w._apply_settings()
+    w._set_feed_colors(dialog.feed_colors())
+    assert w.map.spot_color("spot").name() == "#00ff00"
+    assert w.map.spot_color("selected").name() == "#ff00ff"
+    assert w.feed.feeds["RBN"].color == "#123456"
+    assert sources.load_feed("RBN").color == "#123456"  # saved with the feed
+    assert "#123456" in w._sources.feed_tabs["RBN"].color.styleSheet()
+
+    dialog.selected_color.reset.click()
+    assert dialog.result_settings().selected_color == ""
+
+
+def test_a_hand_edited_spot_colour_that_isnt_one_means_the_themes():
+    s = settings.store()
+    s.setValue("map/spot_color", "red")
+    s.setValue("map/selected_color", "#ABCDEF")
+    loaded = settings.load()
+    assert (loaded.spot_color, loaded.selected_color) == ("", "#abcdef")
 
 
 def test_clicking_a_history_row_shows_that_spot(window_factory):

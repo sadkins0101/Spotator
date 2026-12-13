@@ -206,8 +206,10 @@ class SpotFeed(QObject):
     def connect_feed(self, name: str) -> str | None:
         """Connects one feed with its saved settings. Returns why not, or None."""
         f = self.feeds[name]
-        if not f.host.strip() or not f.login:
-            return "Server and callsign are required"
+        if not f.login:
+            return "No callsign: enter yours first"
+        if not f.host.strip():
+            return "No server: pick or type one first"
         for other, client in self.clients.items():
             if other != name and client.wanted and client.host.lower() == f.host.strip().lower() \
                     and client.port == f.port and client.login.upper() == f.login.upper():

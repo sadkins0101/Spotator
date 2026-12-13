@@ -16,13 +16,26 @@ import time
 from pathlib import Path
 from dataclasses import dataclass
 
-from PySide6.QtCore import QByteArray, Qt, QTimer
-from PySide6.QtGui import QAction, QActionGroup, QFont, QGuiApplication, QIcon, QIntValidator, QKeySequence, QShortcut
+from collections.abc import Callable
+
+from PySide6.QtCore import QByteArray, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QColor,
+    QFont,
+    QGuiApplication,
+    QIcon,
+    QIntValidator,
+    QKeySequence,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QButtonGroup,
     QCheckBox,
+    QColorDialog,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -48,7 +61,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__, antennas, geo, macos, rotators, settings, themes
+from . import __version__, antennas, geo, macos, rotators, settings, sources, themes
 from .rotator_link import RotatorLink
 from .callbook import Callbook, Credentials, LookupResult, LookupRunner, is_callsign
 from .hotkey import IS_MAC, HotkeyError, TurnHotkey, mac_combo
@@ -84,6 +97,58 @@ class AutoHideLabel(QLabel):
     def setText(self, text: str) -> None:
         super().setText(text)
         self.setVisible(bool(text))
+
+
+class ColorChoice(QWidget):
+    """A colour swatch to click, and Default to go back to the default colour.
+    value() is "#rrggbb", or "" while it is the default."""
+
+    changed = Signal()
+
+    def __init__(self, value: str, default: Callable[[], str], title: str,
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._value = value
+        self._default = default
+        self._title = title
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.swatch = QPushButton()
+        self.swatch.setFixedSize(44, 22)
+        self.swatch.setAutoDefault(False)
+        self.swatch.clicked.connect(self._pick)
+        self.reset = QPushButton("Default")
+        self.reset.setAutoDefault(False)
+        self.reset.clicked.connect(lambda: self.set_value(""))
+        row.addWidget(self.swatch)
+        row.addWidget(self.reset)
+        row.addStretch(1)
+        self.refresh()
+
+    def value(self) -> str:
+        return self._value
+
+    def color(self) -> str:
+        """The colour shown: the chosen one, or the default."""
+        return self._value or self._default()
+
+    def set_value(self, value: str) -> None:
+        self._value = value.lower()
+        self.refresh()
+        self.changed.emit()
+
+    def refresh(self) -> None:
+        """Shows the colour again; the default can change (a different map theme)."""
+        color = self.color()
+        self.swatch.setStyleSheet(
+            f"QPushButton {{ background: {color}; border: 1px solid #888; border-radius: 3px; }}")
+        self.swatch.setToolTip(f"{color}{'' if self._value else ' (default)'}: click to choose another")
+        self.reset.setEnabled(bool(self._value))
+
+    def _pick(self) -> None:
+        color = QColorDialog.getColor(QColor(self.color()), self, self._title)
+        if color.isValid():
+            self.set_value(color.name())
 
 
 @dataclass
@@ -128,10 +193,13 @@ def _grey(text: str) -> str:
 class SettingsDialog(QDialog):
     """Settings in tabs, so the dialog fits a laptop screen."""
 
-    def __init__(self, current: AppSettings, parent: QWidget | None = None) -> None:
+    def __init__(self, current: AppSettings, parent: QWidget | None = None,
+                 feed_colors: dict[str, str] | None = None) -> None:
+        """feed_colors: the cluster and RBN spot colours, which live with the spot sources."""
         super().__init__(parent)
         self.setWindowTitle(f"{APP_NAME} settings")
         self._current = current
+        self._feed_colors = dict(feed_colors or {})
         self._units = current.units
         layout = QVBoxLayout(self)
         self.tabs = QTabWidget()
@@ -255,6 +323,30 @@ class SettingsDialog(QDialog):
         form.addRow("Older spots fade over:", self._fixed(self.spot_fade, 110))
         form.addRow(self._note("The newest spot and the selected one stay solid; older ones fade "
                                "to a faint ghost over this time."))
+
+        def theme_color(name: str) -> Callable[[], str]:
+            return lambda: getattr(themes.resolve(self.theme.currentData()), name)
+
+        def feed_color(feed: str) -> ColorChoice:
+            default = sources.default_feed(feed).color
+            chosen = self._feed_colors.get(feed, default)
+            return ColorChoice("" if chosen.lower() == default.lower() else chosen, lambda: default,
+                               f"{feed} spot colour")
+
+        self.spot_color = ColorChoice(current.spot_color, theme_color("spot"), "AetherSDR spot colour")
+        self.selected_color = ColorChoice(current.selected_color, theme_color("selected"),
+                                          "Selected spot colour")
+        self.cluster_color = feed_color(sources.CLUSTER)
+        self.rbn_color = feed_color(sources.RBN)
+        form.addRow("AetherSDR spots:", self.spot_color)
+        form.addRow("Selected spot:", self.selected_color)
+        form.addRow("Cluster spots:", self.cluster_color)
+        form.addRow("RBN spots:", self.rbn_color)
+        self.theme.currentIndexChanged.connect(
+            lambda _i: (self.spot_color.refresh(), self.selected_color.refresh()))
+        form.addRow(self._note("Click a colour to change it. Default is the map theme's colour for "
+                               "AetherSDR and selected spots, and AetherSDR's for cluster and RBN "
+                               "spots. A colour you choose is kept in every theme, Night included."))
         return page
 
     def _greyline_changed(self) -> None:
@@ -471,9 +563,15 @@ class SettingsDialog(QDialog):
             greyline=self.greyline.isChecked(),
             greyline_opacity=self.greyline_opacity.value(),
             spot_fade_min=self.spot_fade.value(),
+            spot_color=self.spot_color.value(),
+            selected_color=self.selected_color.value(),
             antenna=self.antenna.currentData(),
             beam_deg=self._custom_beam,
         )
+
+    def feed_colors(self) -> dict[str, str]:
+        """The cluster and RBN spot colours, "#rrggbb"."""
+        return {sources.CLUSTER: self.cluster_color.color(), sources.RBN: self.rbn_color.color()}
 
     def passwords(self) -> dict[str, str]:
         return {"qrz": self.qrz_password.text(), "hamqth": self.hamqth_password.text(),
@@ -900,7 +998,7 @@ class MainWindow(QMainWindow):
             self._show(self._selected, refill=self._box_call == self._selected)
 
     def _open_settings(self) -> None:
-        dialog = SettingsDialog(self.cfg, self)
+        dialog = SettingsDialog(self.cfg, self, {name: f.color for name, f in self.feed.feeds.items()})
         # Off while the dialog is open: pressing the current hotkey there records it.
         self.hotkey.clear()
         try:
@@ -925,11 +1023,24 @@ class MainWindow(QMainWindow):
         self.cfg = new
         self._apply_settings(old=old)
         self.feed.forget_lookups()  # a new callbook may find calls the old one didn't
+        self._set_feed_colors(dialog.feed_colors())
+
+    def _set_feed_colors(self, colors: dict[str, str]) -> None:
+        """The cluster and RBN colours, chosen in Settings; also shown in Spot Sources."""
+        for name, color in colors.items():
+            f = self.feed.feeds[name]
+            if f.color.lower() != color.lower():
+                f.color = color
+                sources.save_feed(f)
+                if self._sources is not None:
+                    self._sources.feed_tabs[name].show_color()
+        self.feed.apply_settings()
 
     def _apply_look(self) -> None:
         """Theme, greyline, beam width and spot fading, from the settings."""
         c = self.cfg
         self.map.set_theme(themes.resolve(c.theme))
+        self.map.set_spot_colors(c.spot_color, c.selected_color)
         if self._sweep_window is not None:
             self._sweep_window.set_theme(themes.resolve(c.theme))
         self.map.set_greyline(c.greyline, c.greyline_opacity / 100.0)

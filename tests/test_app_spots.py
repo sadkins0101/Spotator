@@ -11,7 +11,7 @@ from conftest import wait_until
 from test_app import fake_qrz, moves, rotator_window, window_factory  # noqa: F401 (fixtures)
 from test_cluster import FakeNode
 
-from spotator import settings, sources
+from spotator import settings, sources, spotsources
 from spotator.app import MainWindow
 from spotator.callbook import Callbook, Credentials
 from spotator.dxspot import parse_spot_line
@@ -62,13 +62,43 @@ def test_map_spot_lookups_share_the_windows_callbook(window_factory):  # noqa: F
     assert w._entries == {}  # the history is left alone
 
 
-def test_spot_sources_window_connects_logs_in_and_saves(window_factory, node):  # noqa: F811
+@pytest.fixture
+def warnings(monkeypatch):
+    said = []
+    monkeypatch.setattr(spotsources.QMessageBox, "warning",
+                        staticmethod(lambda _parent, title, text: said.append((title, text))))
+    return said
+
+
+def test_connect_without_a_callsign_or_server_says_so(window_factory, warnings):  # noqa: F811
+    w = window_factory()
+    w._open_sources()
+    for name in (CLUSTER, RBN):
+        tab = w._sources.feed_tabs[name]
+        tab.callsign.setText("")
+        tab.connect_button.click()
+        title, text = warnings[-1]
+        assert title == "Callsign needed" and "Enter your callsign" in text
+        assert ("RBN logs you in" if name == RBN else "The cluster logs you in") in text
+        assert tab.status.text() == "No callsign" and not tab.client.wanted
+    tab = w._sources.feed_tabs[CLUSTER]
+    tab.callsign.setText("n0call")
+    tab.server.setEditText("")
+    tab.connect_button.click()
+    assert warnings[-1][0] == "Server needed" and tab.status.text() == "No server"
+    tab.server.setEditText("cluster.example.net:telnet")
+    tab.connect_button.click()
+    assert warnings[-1][0] == "Server" and "isn't a server address" in warnings[-1][1]
+    assert len(warnings) == 4 and not tab.client.wanted
+
+
+def test_spot_sources_window_connects_logs_in_and_saves(window_factory, node, warnings):  # noqa: F811
     w = window_factory()
     w._open_sources()
     tab = w._sources.feed_tabs[CLUSTER]
     tab.callsign.setText("")
     tab.connect_button.click()
-    assert tab.status.text() == "Server and callsign are required"
+    assert tab.status.text() == "No callsign" and warnings
     assert not tab.client.wanted
 
     tab.server.setEditText("127.0.0.1")
@@ -97,7 +127,7 @@ def test_spot_sources_window_connects_logs_in_and_saves(window_factory, node):  
     assert tab.connect_button.text() == "Connect" and w.feed_status.isHidden()
 
 
-def test_the_server_list_offers_presets_and_takes_a_typed_host_and_port(window_factory, node):  # noqa: F811
+def test_the_server_list_offers_presets_and_takes_a_typed_host_and_port(window_factory, node, warnings):  # noqa: F811,E501
     w = window_factory()
     w._open_sources()
     tab = w._sources.feed_tabs[CLUSTER]
@@ -135,7 +165,7 @@ def test_the_server_list_offers_presets_and_takes_a_typed_host_and_port(window_f
     combo.setEditText("cluster.example.net:telnet")
     tab.connect_button.click()
     assert tab.status.text() == "Type the server as host, or host:port"
-    assert not tab.client.wanted
+    assert not tab.client.wanted and warnings
 
 
 def test_map_tab_filters_apply_at_once_and_are_saved(window_factory):  # noqa: F811

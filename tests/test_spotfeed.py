@@ -294,7 +294,7 @@ def test_nothing_connects_without_auto_connect_and_a_callsign(feed_factory):
     feed = feed_factory()
     feed.start()
     assert not any(c.wanted for c in feed.clients.values())
-    assert feed.connect_feed(CLUSTER) == "Server and callsign are required"
+    assert feed.connect_feed(CLUSTER) == "No callsign: enter yours first"
     f = feed.feeds[CLUSTER]
     f.auto_connect = True
     feed.start()

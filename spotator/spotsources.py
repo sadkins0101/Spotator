@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
@@ -316,6 +317,10 @@ class FeedTab(QWidget):
             f.startup_commands = dialog.edit.toPlainText()
             self._save()
 
+    def show_color(self) -> None:
+        """After the colour changed elsewhere (Settings)."""
+        _swatch(self.color, self.feed.feeds[self.name].color)
+
     def _pick_color(self) -> None:
         f = self.feed.feeds[self.name]
         title = "RBN Spot Color" if self.name == RBN else "DX Cluster Spot Color"
@@ -331,11 +336,20 @@ class FeedTab(QWidget):
             self.feed.disconnect_feed(self.name)
             return
         f = self.settings()
-        if not f.host or not f.callsign:
-            self.status.setText("Server and callsign are required")
+        where = "RBN" if self.name == RBN else "The cluster"
+        if not f.callsign:
+            self._refuse("No callsign", "Callsign needed",
+                         f"Enter your callsign in the Callsign box first. {where} logs you in with it "
+                         "and won't connect you without one.", self.callsign)
+            return
+        if not f.host:
+            self._refuse("No server", "Server needed",
+                         "Pick a server from the Server list, or type one (host, or host:port).", self.server)
             return
         if sources.parse_address(self.server.currentText(), f.port) is None:
-            self.status.setText("Type the server as host, or host:port")
+            self._refuse("Type the server as host, or host:port", "Server",
+                         f"\"{self.server.currentText().strip()}\" isn't a server address. Type it as "
+                         "host, or host:port.", self.server)
             return
         f.remember(f.host, f.port)
         sources.save_feed(f)
@@ -343,6 +357,13 @@ class FeedTab(QWidget):
         why = self.feed.connect_feed(self.name)
         if why:
             self.status.setText(why)
+
+    def _refuse(self, status: str, title: str, text: str, field: QWidget) -> None:
+        """Says why Connect did nothing, in the status line and in a message, and puts the cursor
+        where the fix goes."""
+        self.status.setText(status)
+        QMessageBox.warning(self, title, text)
+        field.setFocus()
 
     def _sync(self, *_args: object) -> None:
         self.status.setText(self.client.status)
