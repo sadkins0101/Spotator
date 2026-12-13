@@ -47,34 +47,63 @@ class Server:
     port: int
     note: str
     """Who runs it, or what it carries, for the drop-down."""
+    rbn: bool = False
+    """A cluster that carries RBN (skimmer) spots, once asked to (a startup command)."""
 
     @property
     def address(self) -> str:
         return f"{self.host}:{self.port}"
 
+    @property
+    def label(self) -> str:
+        return f"{self.address}  ({self.note}{'; carries RBN' if self.rbn else ''})"
 
-# Public servers offered in the drop-down, AetherSDR's default first. On
+
+# Public servers offered in the drop-downs, AetherSDR's defaults first. On
 # 2026-12-12 each answered a bare TCP connect with a login prompt (nothing was
 # sent). Lists like this go stale: a server here that doesn't answer is just a
 # server that's down, and anyone can type their own.
+#
+# "carries RBN" is from the DXLab wiki's "DXClusters Known to Convey RBN Spots"
+# (dxlabsuite.com/dxlabwiki/CollectingSpotsRBN, edited 2025-01-19) and RBN's
+# "Where to Get RBN Spots - For Users" (2022-01-10), which also lists the FT8
+# ones. Whether RBN spots flow from each was not checked: that needs a login.
+_RBN_CLUSTERS = (
+    Server("dxc.ve7cc.net", 23, "VE7CC, CC Cluster; FT8 too", rbn=True),
+    Server("w3lpl.net", 7373, "W3LPL, AR-Cluster; skimmer spots off until set/skimmer", rbn=True),
+    Server("dxc.n2ki.com", 7300, "N2KI, DX Spider", rbn=True),
+    Server("dxc.wa9pie.net", 8000, "WA9PIE, DX Spider", rbn=True),
+    Server("dxc.k0xm.net", 7300, "K0XM, CC Cluster; FT8 too", rbn=True),
+    Server("dxspots.com", 23, "AE5E, CC Cluster", rbn=True),
+    Server("k2can.us", 7373, "K2CAN, CC Cluster; FT8 too", rbn=True),
+    Server("k9lc.ddns.net", 7300, "K9LC, CC Cluster; FT8 too", rbn=True),
+    Server("w3gq.no-ip.com", 7373, "W3GQ, Terrell NC (CDXA), CC Cluster", rbn=True),
+    Server("dxc.w4mya.us", 7373, "W4MYA, CC Cluster; FT8 too", rbn=True),
+    Server("dxc.wd4ixd.net", 7373, "WD4IXD, CC Cluster", rbn=True),
+    Server("dxc.km8v.com", 7373, "KM8V, DX Spider", rbn=True),
+    Server("n6ws.ddns.net", 7300, "N6WS, DX Spider", rbn=True),
+    Server("s50dxs.s53m.com", 8000, "S50DXS, Slovenia, DX Spider", rbn=True),
+)
 SERVERS: dict[str, tuple[Server, ...]] = {
     CLUSTER: (
         Server(CLUSTER_HOST, CLUSTER_PORT, "NC7J, AetherSDR's default"),
-        Server("dxc.ve7cc.net", 23, "VE7CC, CC Cluster"),
-        Server("w3lpl.net", 7373, "W3LPL; skimmer spots off until set/skimmer"),
+        *_RBN_CLUSTERS,
         Server("dxc.w1nr.net", 7300, "W1NR, Hudson MA (YCCC)"),
-        Server("dxc.n2ki.com", 7300, "N2KI"),
-        Server("dxc.wa9pie.net", 8000, "WA9PIE"),
         Server("dxc.ai9t.com", 7300, "AI9T, Marshall IL, CC Cluster"),
-        Server("dxc.k0xm.net", 7300, "K0XM, CC Cluster"),
         Server("dxspider.co.uk", 7300, "DX Spider, UK"),
         Server("dxfun.com", 8000, "DXFun"),
     ),
     RBN: (
         Server(RBN_HOST, RBN_PORT, "CW and RTTY, AetherSDR's default"),
         Server(RBN_HOST, RBN_FT8_PORT, "FT8"),
+        *_RBN_CLUSTERS,
     ),
 }
+
+
+def is_skimmer(spotter: str) -> bool:
+    """RBN's skimmers spot as CALL-#, through RBN itself or through a cluster."""
+    return spotter.strip().endswith("-#")
 
 
 def parse_address(text: str, default_port: int) -> tuple[str, int] | None:

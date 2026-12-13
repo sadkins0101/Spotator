@@ -32,7 +32,17 @@ from . import cty, geo
 from .callbook import NO_CALLBOOK, LookupResult, LookupRunner
 from .cluster import ClusterClient, accepts
 from .dxspot import DxSpot
-from .sources import CLUSTER, FEEDS, RBN, FeedSettings, SpotFilter, band_of, load_feed, load_filter
+from .sources import (
+    CLUSTER,
+    FEEDS,
+    RBN,
+    FeedSettings,
+    SpotFilter,
+    band_of,
+    is_skimmer,
+    load_feed,
+    load_filter,
+)
 
 CALLBOOK = "callbook"
 GRID = "grid"
@@ -198,6 +208,12 @@ class SpotFeed(QObject):
         f = self.feeds[name]
         if not f.host.strip() or not f.login:
             return "Server and callsign are required"
+        for other, client in self.clients.items():
+            if other != name and client.wanted and client.host.lower() == f.host.strip().lower() \
+                    and client.port == f.port and client.login.upper() == f.login.upper():
+                return (f"The {other} tab is logged in to this server as {f.login}. A second login with "
+                        "the same call can knock the first off: give this one an SSID, or let one "
+                        "connection carry both.")
         self.apply_settings()
         self.clients[name].connect_to(f.host.strip(), f.port, f.login)
         return None
@@ -227,8 +243,14 @@ class SpotFeed(QObject):
         self._tick()
 
     # ── incoming ──
-    def _on_spot(self, source: str, spot: DxSpot) -> None:
+    def _on_spot(self, feed: str, spot: DxSpot) -> None:
+        """A skimmer's spot counts as RBN whichever tab it came in on: colour, filter and
+        rate limit. The RBN tab keeps only those, so it can use a cluster that carries
+        RBN; that cluster's other spots are the Cluster tab's to show."""
         if not accepts(spot):
+            return
+        source = RBN if is_skimmer(spot.spotter) else CLUSTER
+        if feed == RBN and source != RBN:
             return
         now = self._now()
         if source == RBN:

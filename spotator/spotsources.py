@@ -181,9 +181,11 @@ class FeedTab(QWidget):
         box.addLayout(buttons)
         if name == CLUSTER:
             box.addWidget(_note(
-                "Some nodes, W3LPL and CC Cluster nodes among them, send no skimmer spots until "
-                "asked. The node's welcome message says how (often set/skimmer); put that under "
-                "Startup Commands so it goes out at every login."))
+                "Clusters marked \"carries RBN\" send skimmer spots only when asked, by a command "
+                "under Startup Commands: SET/SKIMMER on CC Cluster (add SET/FT8 and SET/FT4 for "
+                "digital) and on DX Spider (SET/SKIMMER FT8 FT4 for digital); W3LPL's welcome "
+                "message says set/skimmer. Skimmer spots show as RBN on the map, so one connection "
+                "can carry both."))
         layout.addWidget(group)
 
         console_row = QHBoxLayout()
@@ -226,7 +228,9 @@ class FeedTab(QWidget):
             layout.addWidget(_note(
                 "reversebeacon.net asks that people connect to a DX cluster that carries RBN spots "
                 "rather than to telnet.reversebeacon.net itself, which is meant for cluster nodes. "
-                "Either works here."))
+                "Either works here: a cluster marked \"carries RBN\" needs its skimmer command under "
+                "Startup Commands (see the Cluster tab). This tab keeps only skimmer spots (spotters "
+                "ending -#); a cluster's other spots belong on the Cluster tab."))
 
         self.client.lineReceived.connect(self.console.appendPlainText)
         self.client.statusChanged.connect(self._sync)
@@ -240,7 +244,7 @@ class FeedTab(QWidget):
         self.server.clear()
         presets = sources.SERVERS[self.name]
         for server in presets:
-            self.server.addItem(f"{server.address}  ({server.note})", server.address)
+            self.server.addItem(server.label, server.address)
         known = {s.address.lower() for s in presets}
         used = [a for a in f.history if a.lower() not in known]
         if used:

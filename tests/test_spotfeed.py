@@ -12,6 +12,7 @@ from spotator.callbook import NO_CALLBOOK, Location, LookupResult
 from spotator.dxspot import parse_spot_line
 from spotator.sources import CLUSTER, RBN
 from spotator.spotfeed import CALLBOOK, GRID, PREFIX, SpotFeed, position_from_spot, spot_grid
+from test_cluster import FakeNode
 
 HOME = geo.grid_to_latlon("FN31pr")
 
@@ -20,8 +21,8 @@ def line(call: str, khz: float = 14025.0, comment: str = "CW 20 dB 25 WPM CQ", s
     return f"DX de {spotter}:{khz:>11.1f}  {call:<12} {comment:<30} 1824Z"
 
 
-def spot(call: str, khz: float = 14025.0, comment: str = "CW 20 dB 25 WPM CQ"):
-    s = parse_spot_line(line(call, khz, comment))
+def spot(call: str, khz: float = 14025.0, comment: str = "CW 20 dB 25 WPM CQ", spotter: str = "W3LPL"):
+    s = parse_spot_line(line(call, khz, comment, spotter))
     assert s is not None
     return s
 
@@ -165,16 +166,47 @@ def test_rbn_is_taken_at_its_rate_limit(feed_factory):
     feed = feed_factory()
     feed.feeds[RBN].rate_limit = 10
     for i in range(25):
-        feed._on_spot(RBN, spot(f"K{i}ABC"))
-    feed._on_spot(RBN, spot("K0ABC"))  # still queued, so not a repeat yet: queued again
+        feed._on_spot(RBN, spot(f"K{i}ABC", spotter="K1TTT-#"))
+    feed._on_spot(RBN, spot("K0ABC", spotter="K1TTT-#"))  # still queued, so not a repeat yet: queued again
     assert not feed.spots
     feed._drain_rbn()
     assert len(feed.spots) == 10
     feed._drain_rbn()
     feed._drain_rbn()
     assert len(feed.spots) == 25 and not feed._rbn_queue
-    feed._on_spot(RBN, spot("K3ABC"))  # a repeat now: refreshed, not queued
+    feed._on_spot(RBN, spot("K3ABC", spotter="K1TTT-#"))  # a repeat now: refreshed, not queued
     assert not feed._rbn_queue
+
+
+def test_a_skimmer_spot_counts_as_rbn_whichever_tab_it_came_in_on(feed_factory):
+    feed = feed_factory()
+    feed._on_spot(CLUSTER, spot("JA1ABC", spotter="K1TTT-#"))  # a cluster that carries RBN
+    assert "JA1ABC" not in feed.spots  # queued, at RBN's rate limit
+    feed._drain_rbn()
+    assert feed.spots["JA1ABC"].bands["20m"].source == RBN
+    feed._on_spot(CLUSTER, spot("DL1ABC"))
+    assert feed.spots["DL1ABC"].bands["20m"].source == CLUSTER
+    feed._on_spot(RBN, spot("VK2ABC"))  # a person's spot, from a cluster used on the RBN tab
+    feed._drain_rbn()
+    assert "VK2ABC" not in feed.spots
+
+
+def test_two_tabs_never_log_in_to_one_server_with_one_call(feed_factory):
+    node = FakeNode()
+    try:
+        feed = feed_factory()
+        for name in (CLUSTER, RBN):
+            f = feed.feeds[name]
+            f.host, f.port, f.callsign = "127.0.0.1", node.port, "N0CALL"
+        assert feed.connect_feed(CLUSTER) is None
+        why = feed.connect_feed(RBN)
+        assert why is not None and "The Cluster tab is logged in to this server as N0CALL" in why
+        assert not feed.clients[RBN].wanted
+        feed.feeds[RBN].ssid = 2  # N0CALL-2 may
+        assert feed.connect_feed(RBN) is None and feed.clients[RBN].wanted
+    finally:
+        feed.shutdown()
+        node.close()
 
 
 def test_nonsense_calls_are_dropped(feed_factory):

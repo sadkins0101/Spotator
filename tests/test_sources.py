@@ -46,7 +46,17 @@ def test_the_server_lists_start_with_aethersdrs_defaults():
         assert "AetherSDR's default" in first.note
         addresses = [s.address for s in sources.SERVERS[feed]]
         assert len(addresses) == len(set(addresses))
-    assert [s.port for s in sources.SERVERS[RBN]] == [7000, 7001]
+    rbn = sources.SERVERS[RBN]
+    assert [(s.host, s.port) for s in rbn[:2]] == [(sources.RBN_HOST, 7000), (sources.RBN_HOST, 7001)]
+    carriers = [s for s in sources.SERVERS[CLUSTER] if s.rbn]
+    assert list(rbn[2:]) == carriers and len(carriers) == 14
+    assert all("carries RBN" in s.label for s in carriers)
+    assert not sources.SERVERS[CLUSTER][0].rbn  # NC7J is on neither list
+
+
+def test_a_skimmer_spots_as_call_hash():
+    assert sources.is_skimmer("K1TTT-#") and sources.is_skimmer(" KM3T-# ")
+    assert not sources.is_skimmer("W3LPL") and not sources.is_skimmer("N0CALL-2")
 
 
 @pytest.mark.parametrize("typed, expected", [
