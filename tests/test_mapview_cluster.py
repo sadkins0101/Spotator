@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import math
+
 import pytest
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QColor, QImage, QMouseEvent
 
 from spotator import geo
@@ -142,3 +144,92 @@ def test_the_tooltip_never_renders_markup_from_the_cluster(monkeypatch):
     p = point(view, m)
     view.event(QHelpEvent(QEvent.Type.ToolTip, QPoint(int(p.x()), int(p.y())), view.mapToGlobal(QPoint(0, 0))))
     assert shown and "&lt;b&gt;loud&lt;/b&gt;" in shown[0] and "<img" not in shown[0]
+
+
+def move(view, pos):
+    view.mouseMoveEvent(QMouseEvent(QMouseEvent.Type.MouseMove, pos, view.mapToGlobal(pos),
+                                    Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+                                    Qt.KeyboardModifier.NoModifier))
+
+
+def test_hovering_a_mark_rings_it_names_it_and_shows_a_hand():
+    view = make_view()
+    m = mark("K1ABC", 42.0, -80.0)
+    view.set_cluster_spots([m])
+    p = point(view, m)
+    plain = render(view)
+    move(view, QPointF(p.x() + 4, p.y() + 3))
+    assert view.hovered() == "K1ABC"
+    assert view.cursor().shape() == Qt.CursorShape.PointingHandCursor
+    hovered = render(view)
+    # The label sits to the right of the mark, beyond the call written there anyway.
+    changed = sum(1 for x in range(int(p.x()) + 60, int(p.x()) + 200) for y in range(int(p.y()) - 6, int(p.y()) + 6)
+                  if plain.pixel(x, y) != hovered.pixel(x, y))
+    assert changed > 50
+    move(view, QPointF(p.x() + 60, p.y() + 60))  # open map: a heading pick, not a mark
+    assert view.hovered() is None and view.cursor().shape() == Qt.CursorShape.ArrowCursor
+
+
+def test_a_history_spot_is_hovered_before_a_mark_under_it():
+    view = make_view()
+    view.set_cluster_spots([mark("W1XYZ", 42.0, -80.0)])
+    view.set_spots([SpotMark("K1ABC", 42.0, -80.0, NOW)])
+    move(view, point(view, mark("K1ABC", 42.0, -80.0)))
+    assert view.hovered() == "K1ABC"
+
+
+def test_the_hover_follows_the_marks_under_a_still_pointer_and_ends_on_leaving():
+    view = make_view()
+    m = mark("K1ABC", 42.0, -80.0)
+    view.set_cluster_spots([m])
+    move(view, point(view, m))
+    assert view.hovered() == "K1ABC"
+    view.set_cluster_spots([])  # aged out under the pointer
+    assert view.hovered() is None
+    view.set_cluster_spots([m])
+    assert view.hovered() == "K1ABC"
+    view.leaveEvent(QEvent(QEvent.Type.Leave))
+    assert view.hovered() is None and view.cursor().shape() == Qt.CursorShape.ArrowCursor
+
+
+def test_a_click_on_a_mark_flashes_at_once_then_the_flash_ends(monkeypatch):
+    from spotator import mapview
+
+    view = make_view()
+    m = mark("K1ABC", 42.0, -80.0)
+    view.set_cluster_spots([m])
+    clock = [500.0]
+    monkeypatch.setattr(mapview.time, "monotonic", lambda: clock[0])
+    click(view, point(view, m))
+    assert view._flash is not None and view._flash_timer.isActive()
+    assert not render(view).isNull()
+    clock[0] += mapview.FLASH_S
+    view._flash_step()
+    assert view._flash is None and not view._flash_timer.isActive()
+    click(view, QPointF(point(view, m).x() + 80, point(view, m).y()))  # a heading pick: no flash
+    assert view._flash is None
+
+
+def test_the_label_stays_on_the_map_near_its_right_edge():
+    view = make_view()
+    view.set_level(4)  # the world, so a mark can sit near the right-hand edge
+    centre, r_px, scale = view._geometry()
+    # Find a place whose mark lands near the right edge.
+    best = None
+    for lon in range(-60, 181, 5):
+        for lat in range(-60, 61, 5):
+            pt = view._to_screen(centre, scale, *view._xy(lat, lon))
+            if math.hypot(pt.x() - centre.x(), pt.y() - centre.y()) < r_px - 10 and (best is None or pt.x() > best[2]):
+                best = (lat, lon, pt.x())
+    m = mark("VK9XX", best[0], best[1])
+    view.set_cluster_spots([m])
+    p = point(view, m)
+    move(view, p)
+    assert view.hovered() == "VK9XX" and p.x() > view.width() - 120
+    hovered = render(view)
+    def red(x0, x1):
+        return sum(1 for x in range(max(0, x0), min(view.width(), x1)) for y in range(int(p.y()) - 14, int(p.y()) + 14)
+                   if QColor(hovered.pixel(x, y)).red() > 200 and QColor(hovered.pixel(x, y)).green() < 80)
+
+    assert red(int(p.x()) - 300, int(p.x()) - 12) > 40  # the label, its border and call in red, flipped left
+    assert red(int(p.x()) + 12, view.width()) < 10  # and nothing of it off to the right

@@ -69,6 +69,9 @@ MAX_TILES_PER_PAINT = 400
 """A safety limit: a normal Local view needs a few dozen tiles."""
 MAX_CLUSTER_LABELS = 120
 """Calls written beside cluster marks, newest first, where they don't overlap."""
+FLASH_S = 0.8
+"""A clicked mark's ring spreads and fades over this long, so the click shows at once."""
+FLASH_MS = 30
 
 
 @dataclass(frozen=True)
@@ -126,7 +129,7 @@ class MapView(QWidget):
     def __init__(self, tiles: TileCache | None = None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setMinimumSize(320, 320)
-        self.setMouseTracking(False)
+        self.setMouseTracking(True)  # for the highlight under the pointer
         self._tiles = tiles
         if tiles is not None:
             tiles.tileReady.connect(self.update)
@@ -161,6 +164,14 @@ class MapView(QWidget):
         self._tick = QTimer(self)
         self._tick.setInterval(TICK_MS)
         self._tick.timeout.connect(self.update)
+        self._mouse: QPointF | None = None
+        self._hover: tuple[str, str] | None = None
+        """("spot" or "cluster", call) under the pointer."""
+        self._flash: tuple[QPointF, QColor, float] | None = None
+        """Where a mark was just clicked, its colour, and when (monotonic)."""
+        self._flash_timer = QTimer(self)
+        self._flash_timer.setInterval(FLASH_MS)
+        self._flash_timer.timeout.connect(self._flash_step)
 
     # ── state ──
     def set_home(self, lat: float, lon: float, label: str) -> None:
@@ -200,6 +211,7 @@ class MapView(QWidget):
             return
         self._radius_km = km
         self._invalidate()
+        self._update_hover()
         self.radiusChanged.emit(km)
 
     def level(self) -> int:
@@ -231,12 +243,14 @@ class MapView(QWidget):
     def set_spots(self, spots: list[SpotMark]) -> None:
         self._spots = sorted(spots, key=lambda s: s.when)  # oldest first, so the newest is on top
         self._update_tick()
+        self._update_hover()
         self.update()
 
     def set_cluster_spots(self, marks: list[ClusterMark]) -> None:
         """The DX cluster and RBN spots, oldest first (SpotFeed.marks())."""
         self._cluster = list(marks)
         self._update_tick()
+        self._update_hover()
         self.update()
 
     def set_theme(self, theme: themes.MapTheme) -> None:
@@ -401,6 +415,8 @@ class MapView(QWidget):
         p.restore()
         self._paint_compass(p, centre, r_px)
         self._paint_captions(p, tiles)
+        self._paint_flash(p)
+        self._paint_hover(p, centre, r_px, scale)
 
     def _base(self, centre: QPointF, r_px: float, scale: float, labels: bool) -> QPixmap:
         dpr = self.devicePixelRatioF()
@@ -824,23 +840,136 @@ class MapView(QWidget):
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() != Qt.MouseButton.LeftButton or self._home is None:
             return
-        centre, r_px, scale = self._geometry()
+        centre, r_px, _scale = self._geometry()
         pos = event.position()
         dx, dy = pos.x() - centre.x(), centre.y() - pos.y()
         if math.hypot(dx, dy) > r_px + MARGIN_PX:
             return
-        for spot in reversed(self._spots):
-            pt, _ = self._spot_point(centre, r_px, scale, spot)
-            if math.hypot(pt.x() - pos.x(), pt.y() - pos.y()) <= PICK_RADIUS_PX:
-                self.spotPicked.emit(spot.call)
-                return
-        mark = self.cluster_at(pos)
-        if mark is not None:
-            self.clusterSpotPicked.emit(mark.call, round(mark.freq_khz * 1000))
+        hit = self._pick(pos)
+        if hit is not None:
+            kind, call, pt, color = hit
+            self._flash = (pt, color, time.monotonic())
+            self._flash_timer.start()
+            self.update()
+            if kind == "spot":
+                self.spotPicked.emit(call)
+            else:
+                mark = self.cluster_at(pos)
+                assert mark is not None
+                self.clusterSpotPicked.emit(mark.call, round(mark.freq_khz * 1000))
             return
         if math.hypot(dx, dy) < 4:
             return
         self.headingPicked.emit(round(geo.bearing_of_xy(dx, dy)) % 360)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        self._mouse = event.position()
+        self._update_hover()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event: QEvent) -> None:
+        self._mouse = None
+        self._update_hover()
+        super().leaveEvent(event)
+
+    # ── what's under the pointer ──
+    def _pick(self, pos: QPointF) -> tuple[str, str, QPointF, QColor] | None:
+        """The spot or mark a click at pos would take: ("spot" or "cluster", call, its point, its colour).
+        History spots come first, as they're drawn on top."""
+        if self._home is None:
+            return None
+        centre, r_px, scale = self._geometry()
+        if math.hypot(pos.x() - centre.x(), pos.y() - centre.y()) > r_px + MARGIN_PX:
+            return None
+        for spot in reversed(self._spots):
+            pt, _ = self._spot_point(centre, r_px, scale, spot)
+            if math.hypot(pt.x() - pos.x(), pt.y() - pos.y()) <= PICK_RADIUS_PX:
+                color = self.spot_color("selected" if spot.call == self._selected else "spot")
+                return "spot", spot.call, pt, color
+        for mark, pt in reversed(self._cluster_inside(centre, r_px, scale)):
+            if math.hypot(pt.x() - pos.x(), pt.y() - pos.y()) <= PICK_RADIUS_PX:
+                return "cluster", mark.call, pt, QColor(mark.color)
+        return None
+
+    def hovered(self) -> str | None:
+        """The call of the spot or mark under the pointer, if any."""
+        return self._hover[1] if self._hover else None
+
+    def _update_hover(self) -> None:
+        hit = self._pick(self._mouse) if self._mouse is not None else None
+        key = (hit[0], hit[1]) if hit else None
+        if hit:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.unsetCursor()
+        if key != self._hover:
+            self._hover = key
+            self.update()
+
+    def _flash_step(self) -> None:
+        if self._flash is None or time.monotonic() - self._flash[2] >= FLASH_S:
+            self._flash = None
+            self._flash_timer.stop()
+        self.update()
+
+    def _paint_flash(self, p: QPainter) -> None:
+        if self._flash is None:
+            return
+        pt, color, at = self._flash
+        k = min(1.0, max(0.0, (time.monotonic() - at) / FLASH_S))
+        ring = QColor(color)
+        ring.setAlphaF(1.0 - k)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(_pen(ring, 2.5))
+        p.drawEllipse(pt, 7.0 + 18.0 * k, 7.0 + 18.0 * k)
+
+    def _paint_hover(self, p: QPainter, centre: QPointF, r_px: float, scale: float) -> None:
+        """A ring round the spot or mark under the pointer, and its call with what a click does."""
+        if self._mouse is None or self._hover is None:
+            return
+        hit = self._pick(self._mouse)
+        if hit is None:
+            return
+        kind, call, pt, color = hit
+        detail = "click to look up"
+        if kind == "cluster":
+            mark = self.cluster_at(self._mouse)
+            if mark is not None:
+                detail = f"{mark.freq_khz / 1000:.3f} · {detail}"
+        bg = self._theme.color("bg")
+        halo = QColor(bg)
+        halo.setAlphaF(0.85)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(_pen(halo, 4.5))
+        p.drawEllipse(pt, 9.0, 9.0)
+        p.setPen(_pen(color, 2.0))
+        p.drawEllipse(pt, 9.0, 9.0)
+
+        bold = QFont(self.font())
+        bold.setBold(True)
+        plain = QFont(self.font())
+        fb, fp = QFontMetricsF(bold), QFontMetricsF(plain)
+        gap = fp.horizontalAdvance("  ")
+        w = fb.horizontalAdvance(call) + gap + fp.horizontalAdvance(detail) + 12
+        h = max(fb.height(), fp.height()) + 6
+        x = pt.x() + 14
+        if x + w > self.width() - 4:
+            x = pt.x() - 14 - w  # flip to the left near the right edge
+        y = min(max(4.0, pt.y() - h / 2), self.height() - h - 4)
+        box = QRectF(max(4.0, x), y, w, h)
+        fill = QColor(bg)
+        fill.setAlphaF(0.92)
+        p.setPen(_pen(color, 1.2))
+        p.setBrush(fill)
+        p.drawRoundedRect(box, 5, 5)
+        text = box.adjusted(6, 0, -6, 0)
+        p.setFont(bold)
+        p.setPen(color)
+        p.drawText(text, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, call)
+        p.setFont(plain)
+        p.setPen(self._theme.color("compass"))
+        p.drawText(text.adjusted(fb.horizontalAdvance(call) + gap, 0, 0, 0),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, detail)
 
     def wheelEvent(self, event: QWheelEvent) -> None:
         self._wheel += event.angleDelta().y()
