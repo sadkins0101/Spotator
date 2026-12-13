@@ -2,9 +2,10 @@
 """Callbook answers kept on this computer, so a call is asked about once a month at most.
 
 QRZ and HamQTH are asked about a call only when no answer for it is saved, or
-the saved one is too old: FOUND_DAYS for a precise position, OTHER_DAYS for
-anything else (a record with only a country, or none at all), since records
-get updated. Network failures are never saved.
+the saved one is too old: keep_days for a precise position (FOUND_DAYS unless
+set in Settings), and at most OTHER_DAYS for anything else (a record with only
+a country, or none at all), since those are the records most likely to gain a
+position. Network failures are never saved.
 
 It also logs when each question went out over the network, for every lookup,
 clicked or not, so the pace of the background lookups for the map can be held
@@ -29,7 +30,10 @@ from PySide6.QtCore import QStandardPaths
 from .callbook import Location, LookupResult, Station
 
 FOUND_DAYS = 30
+"""How long answers are kept unless set otherwise."""
 OTHER_DAYS = 7
+"""The most an answer with no precise position is kept."""
+MIN_DAYS, MAX_DAYS = 1, 365
 DAY_S = 86_400.0
 CACHE_DIR: str | None = None
 """Where the file goes; None for the system's cache folder. Tests point it at a temporary folder."""
@@ -67,6 +71,7 @@ class LookupCache:
         self._clock = clock
         self._lock = threading.Lock()
         self.path = str(path)
+        self.keep_days = FOUND_DAYS
         self.problem = ""
         """Why the file couldn't be used ("" when it could); answers are then kept in memory only."""
         self._db = self._open(self.path)
@@ -99,7 +104,7 @@ class LookupCache:
         if row is None:
             return None
         saved_books, saved, found, text = row
-        if now - saved > (FOUND_DAYS if found else OTHER_DAYS) * DAY_S or now < saved:
+        if now - saved > self._keep_s(bool(found)) or now < saved:
             return None
         if not found and saved_books != books:
             return None
@@ -131,11 +136,19 @@ class LookupCache:
             return int(self._db.execute("SELECT COUNT(*) FROM asked WHERE at > ?",
                                         (self._clock() - seconds,)).fetchone()[0])
 
+    def set_keep_days(self, days: int) -> None:
+        """How long answers are kept (MIN_DAYS to MAX_DAYS); a shorter time drops older ones at once."""
+        self.keep_days = max(MIN_DAYS, min(MAX_DAYS, int(days)))
+        self.prune()
+
+    def _keep_s(self, found: bool) -> float:
+        return (self.keep_days if found else min(self.keep_days, OTHER_DAYS)) * DAY_S
+
     def prune(self) -> None:
         now = self._clock()
         with self._lock:
-            self._write("DELETE FROM answers WHERE saved < ?", (now - FOUND_DAYS * DAY_S,))
-            self._write("DELETE FROM answers WHERE found = 0 AND saved < ?", (now - OTHER_DAYS * DAY_S,))
+            self._write("DELETE FROM answers WHERE saved < ?", (now - self._keep_s(True),))
+            self._write("DELETE FROM answers WHERE found = 0 AND saved < ?", (now - self._keep_s(False),))
             self._write("DELETE FROM asked WHERE at < ?", (now - DAY_S,))
 
     def close(self) -> None:

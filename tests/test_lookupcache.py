@@ -111,3 +111,30 @@ def test_an_unreadable_answer_is_just_asked_again(tmp_path):
     cache._db.execute("UPDATE answers SET result = '{\"call\": 1, \"nonsense\": true}'")
     cache._db.commit()
     assert cache.get("G0CALL", "QRZ") is None
+
+
+def test_the_keep_time_can_be_set_and_a_shorter_one_drops_older_answers_at_once():
+    clock = Clock()
+    cache = LookupCache(clock=clock)
+    cache.put("G0CALL", "QRZ", FOUND)
+    cache.put("ZS6CALL", "QRZ", COUNTRY_ONLY)
+    clock.t += 2 * DAY_S
+    cache.set_keep_days(90)
+    assert cache.get("G0CALL", "QRZ") == FOUND
+    clock.t += 60 * DAY_S
+    assert cache.get("G0CALL", "QRZ") == FOUND  # past the default month, within 90 days
+    assert cache.get("ZS6CALL", "QRZ") is None  # no precise position: a week at most, whatever is set
+    clock.t = 1_800_000_000.0 + 2 * DAY_S
+    cache.set_keep_days(1)
+    assert cache.count() == 0  # both were two days old
+    cache.put("G0CALL", "QRZ", FOUND)
+    clock.t += DAY_S + 60
+    assert cache.get("G0CALL", "QRZ") is None
+
+
+def test_the_keep_time_is_held_to_a_day_to_a_year():
+    cache = LookupCache()
+    cache.set_keep_days(0)
+    assert cache.keep_days == 1
+    cache.set_keep_days(10_000)
+    assert cache.keep_days == 365

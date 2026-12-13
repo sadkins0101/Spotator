@@ -489,6 +489,11 @@ class SettingsDialog(QDialog):
         form.addRow("HamQTH password:", self.hamqth_password)
         form.addRow(self._note("QRZ lookups need a QRZ XML subscription; HamQTH is free. "
                                "Passwords are kept in the system keychain."))
+        self.keep_days = QSpinBox()
+        self.keep_days.setRange(lookupcache.MIN_DAYS, lookupcache.MAX_DAYS)
+        self.keep_days.setSuffix(" days")
+        self.keep_days.setValue(current.lookup_days)
+        form.addRow("Keep answers for:", self._fixed(self.keep_days, 110))
         if self._lookup_cache is not None:
             row = QHBoxLayout()
             self.saved_lookups = QLabel()
@@ -499,10 +504,12 @@ class SettingsDialog(QDialog):
             row.addStretch(1)
             row.addWidget(self.clear_lookups)
             form.addRow("Saved lookups:", row)
-            form.addRow(self._note(
-                f"Answers are kept on this computer so a call isn't asked about again: {lookupcache.FOUND_DAYS} "
-                f"days for a precise position, {lookupcache.OTHER_DAYS} for anything else. Clear them to ask "
-                "afresh, after a station updates its record, say."))
+        form.addRow(self._note(
+            "Answers are kept on this computer, so during a contest each call goes to QRZ or HamQTH "
+            f"once. A call with no precise position is asked again after {lookupcache.OTHER_DAYS} days at "
+            "most, in case its record gains one. Clear them to ask afresh, after a station updates its "
+            "record, say."))
+        if self._lookup_cache is not None:
             self._show_saved_lookups()
         return page
 
@@ -596,6 +603,7 @@ class SettingsDialog(QDialog):
             selected_color=self.selected_color.value(),
             antenna=self.antenna.currentData(),
             beam_deg=self._custom_beam,
+            lookup_days=self.keep_days.value(),
         )
 
     def feed_colors(self) -> dict[str, str]:
@@ -628,6 +636,7 @@ class MainWindow(QMainWindow):
         self.sweeper = Sweeper(self.rotator, self)
         self._sweep_window: SweepWindow | None = None
         self.lookup_cache = LookupCache(lookupcache.default_path())
+        self.lookup_cache.set_keep_days(self.cfg.lookup_days)
         self.runner = LookupRunner(self._make_callbook(), self)
         self.tiles = TileCache(self)
         self.map = MapView(self.tiles)
@@ -988,6 +997,7 @@ class MainWindow(QMainWindow):
 
     def _apply_settings(self, first: bool = False, old: AppSettings | None = None) -> None:
         c = self.cfg
+        self.lookup_cache.set_keep_days(c.lookup_days)
         try:
             lat, lon, label = geo.parse_location(c.home)
             self.map.set_home(lat, lon, label)

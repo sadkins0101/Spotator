@@ -38,7 +38,6 @@ from PySide6.QtWidgets import (
 
 from . import sources
 from .sources import CLUSTER, RBN, FeedSettings
-from .lookupcache import FOUND_DAYS, OTHER_DAYS
 from .spotfeed import REFINE_GAP_S, REFINE_PER_DAY, REFINE_PER_HOUR, SpotFeed
 
 NOTE_STYLE = "QLabel { color: #9aa4b2; }"
@@ -429,8 +428,8 @@ class MapTab(QWidget):
         self.refine.setChecked(f.refine)
         layout.addWidget(self.refine)
         layout.addWidget(_note(
-            f"Gently: saved answers first (kept {FOUND_DAYS} days, or {OTHER_DAYS} for a call with no "
-            f"precise position), then one call at a time, at least {REFINE_GAP_S:.0f} s apart, and "
+            f"Gently: saved answers first (kept as long as Settings → Spots and callbooks says), "
+            f"then one call at a time, at least {REFINE_GAP_S:.0f} s apart, and "
             f"none while all lookups together, clicked ones too, have reached {REFINE_PER_HOUR} in "
             f"the last hour or {REFINE_PER_DAY} in the last day. Spots you click are always looked up."))
         self.lookups = QLabel()

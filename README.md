@@ -189,7 +189,7 @@ Each call goes on the map once, at the best position known for it:
 
 While spots are on the map, Spotator looks them up in your callbook for a better position, gently, so QRZ and HamQTH aren't pestered:
 
-- **Saved answers first.** Every lookup's answer is kept on this computer, 30 days for a precise position and 7 for anything else, so a call is asked about once a month at most. Saved answers go on the map at once and cost nobody anything. A spot you click uses them too.
+- **Saved answers first.** Every lookup's answer is kept on this computer, 30 days unless you set otherwise in **Settings → Spots and callbooks → Keep answers for** (1 to 365 days), so during a contest weekend each call goes to QRZ or HamQTH once. A call with no precise position is asked again after a week at most, in case its record gains one. Saved answers go on the map at once and cost nobody anything. A spot you click uses them too.
 - **Then slowly:** one call at a time, at least 20 seconds apart, only calls inside the map's current radius, country-only ones and the newest first.
 - **Within a budget:** map spots wait once 100 lookups have gone out in the last hour, or 500 in the last day. That counts every lookup, the ones you click included, and survives a restart. A spot you click is always looked up.
 
@@ -203,7 +203,7 @@ While spots are on the map, Spotator looks them up in your callbook for a better
 
 ## Privacy
 
-- **Stored on your computer:** settings in an INI file (`~/.config/spotator/spotator.ini` on macOS and Linux, `%APPDATA%\spotator\spotator.ini` on Windows); passwords in the system keychain (macOS Keychain, Windows Credential Locker, Secret Service on Linux), never in a file; street map tiles, and callbook answers (call, name, place and position; 30 days at most), in the system's cache folder. Clear the answers in Settings → Spots and callbooks.
+- **Stored on your computer:** settings in an INI file (`~/.config/spotator/spotator.ini` on macOS and Linux, `%APPDATA%\spotator\spotator.ini` on Windows); passwords in the system keychain (macOS Keychain, Windows Credential Locker, Secret Service on Linux), never in a file; street map tiles, and callbook answers (call, name, place and position; 30 days unless set otherwise), in the system's cache folder. Clear the answers in Settings → Spots and callbooks.
 - **Sent over the internet:** the callsigns you click or type, with your log-in, to QRZ.com and HamQTH (HTTPS). QRZ's login takes the password as a URL parameter, as QRZ's XML interface specifies; HamQTH's goes in the request body. The street map is on by default: whenever the map shows 120 km or less around home, it fetches tiles from OpenStreetMap's servers, which reveals roughly where home is. Turn it off in Settings → Home and map.
 - **Sent to a DX cluster or RBN,** only once you press Connect or turn on Auto-Connect: your callsign to log in, your startup commands, what you type in the console, and `bye` when disconnecting. The callsigns of spots on the map, when looking them up is on, go to QRZ.com and HamQTH as above. None of this goes to AetherSDR: Spotator still never sends it anything.
 - **Nothing else.** No telemetry, no analytics, no update checks.

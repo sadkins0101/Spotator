@@ -443,6 +443,28 @@ def test_a_hand_edited_spot_colour_that_isnt_one_means_the_themes():
     assert (loaded.spot_color, loaded.selected_color) == ("", "#abcdef")
 
 
+def test_how_long_lookups_are_kept_is_a_setting_that_reaches_the_cache(window_factory):
+    w = window_factory()
+    assert w.cfg.lookup_days == 30 and w.lookup_cache.keep_days == 30
+    dialog = SettingsDialog(w.cfg, w, None, w.lookup_cache)
+    assert dialog.keep_days.value() == 30
+    dialog.keep_days.setValue(1)
+    result = dialog.result_settings()
+    assert result.lookup_days == 1
+    settings.save(result)
+    assert settings.load().lookup_days == 1
+    w.cfg = result
+    w._apply_settings()
+    assert w.lookup_cache.keep_days == 1
+
+
+def test_a_hand_edited_keep_time_is_held_to_a_day_to_a_year():
+    s = settings.store()
+    for raw, days in (("0", 1), ("9999", 365), ("ten", 30), ("14", 14)):
+        s.setValue("callbook/keep_days", raw)
+        assert settings.load().lookup_days == days
+
+
 def test_clicking_a_history_row_shows_that_spot(window_factory):
     w = window_factory()
     w._on_spot_click(SpotClick("G0CALL", 14074000))

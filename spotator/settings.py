@@ -66,6 +66,8 @@ class AppSettings:
     """A key in antennas.ANTENNAS."""
     beam_deg: int = 60
     """The beam width for a Custom antenna."""
+    lookup_days: int = 30
+    """How long callbook answers are kept on this computer (lookupcache)."""
 
     def beam_width(self) -> int | None:
         return antennas.beam_width(self.antenna, self.beam_deg)
@@ -135,6 +137,7 @@ def load() -> AppSettings:
         selected_color=color("map/selected_color"),
         antenna=text("antenna/type", d.antenna),
         beam_deg=max(antennas.MIN_DEG, min(antennas.MAX_DEG, number("antenna/beam_deg", d.beam_deg))),
+        lookup_days=max(1, min(365, number("callbook/keep_days", d.lookup_days))),
     )
 
 
@@ -162,6 +165,7 @@ def save(a: AppSettings) -> None:
     s.setValue("map/selected_color", a.selected_color)
     s.setValue("antenna/type", a.antenna)
     s.setValue("antenna/beam_deg", a.beam_deg)
+    s.setValue("callbook/keep_days", a.lookup_days)
     s.sync()
 
 
