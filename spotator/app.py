@@ -891,7 +891,7 @@ class MainWindow(QMainWindow):
         self.turn_action = self._action(rotator, "Turn to the Heading in the Box", self._turn)
         self.stop_action = self._action(rotator, "Stop (Esc)", self.rotator.stop)
         rotator.addSeparator()
-        self._action(rotator, "Beam Sweep…", self._open_sweep)
+        self._action(rotator, "Beam Sweep…", lambda: self._open_sweep())
         rotator.addSeparator()
         self.auto_turn_action = self._action(rotator, "Turn Automatically on Spot Clicks",
                                              checkable=True)
@@ -962,7 +962,7 @@ class MainWindow(QMainWindow):
         self.tci.meterRead.connect(self.sweeper.meter)
         self.tci.activeSlice.connect(self.sweeper.active_slice)
         self.tci.activeSlice.connect(self._on_active_slice)
-        self.sweep_button.clicked.connect(self._open_sweep)
+        self.sweep_button.clicked.connect(lambda: self._open_sweep())
         self.tci.statusChanged.connect(lambda t: self.tci_status.setText(f"TCI: {t}"))
         self.rotator.headingChanged.connect(self._on_heading)
         self.rotator.connectedChanged.connect(self._on_rotator_connected)
@@ -1303,8 +1303,32 @@ class MainWindow(QMainWindow):
         auto, entry.auto_pending = entry.auto_pending, False
         if call == self._selected:
             self._show(call)
-            if auto and self.auto_turn.isChecked():
+            if auto and self._sweeps_clicks():
+                self._sweep_click(entry)
+            elif auto and self.auto_turn.isChecked():
                 self._auto_turn(entry)
+
+    def _sweeps_clicks(self) -> bool:
+        """The Beam Sweep window's "Sweep each clicked spot", saved, so it holds with the window closed."""
+        if self._sweep_window is not None:
+            return self._sweep_window.sweeps_clicks
+        value = settings.store().value("sweep/on_click", False)
+        return value is True or str(value).lower() in ("true", "1")
+
+    def _sweep_click(self, entry: SpotEntry) -> None:
+        """A clicked spot with a heading: turn to it, then sweep around it. Without one, nothing moves."""
+        heading = self._box_heading() if self._box_call == entry.call else None
+        if heading is None:
+            self._note(f"Not swept: no heading for {entry.call} (see the warning below).")
+            return
+        self._open_sweep(activate=False)
+        assert self._sweep_window is not None
+        why = self._sweep_window.sweep_reported(heading, entry.call)
+        if why is None:
+            self._note(f"Sweeping around {heading:03d}° for {entry.call}: to the reported heading first, "
+                       "then either side of it.")
+        else:
+            self._note(f"Not swept for {entry.call}: {why}", refused=True)
 
     def _auto_turn(self, entry: SpotEntry) -> None:
         """Turns to a clicked spot that resolved; otherwise the warning above already says why not."""
@@ -1561,13 +1585,16 @@ class MainWindow(QMainWindow):
         value = self._box_heading()
         return None if value is None else (value, self._box_call)
 
-    def _open_sweep(self) -> None:
+    def _open_sweep(self, activate: bool = True) -> None:
+        """activate: bring it to the front with the focus; a click's sweep only shows it, so the
+        focus stays in AetherSDR."""
         if self._sweep_window is None:
             self._sweep_window = SweepWindow(self.sweeper, self.rotator, self, self._sweep_reported)
             self._sweep_window.set_theme(themes.resolve(self.cfg.theme))
         self._sweep_window.show()
-        self._sweep_window.raise_()
-        self._sweep_window.activateWindow()
+        if activate:
+            self._sweep_window.raise_()
+            self._sweep_window.activateWindow()
 
     # ── shutdown ──
     def closeEvent(self, event) -> None:

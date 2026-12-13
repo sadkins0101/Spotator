@@ -116,8 +116,8 @@ def test_a_sweep_around_the_reported_heading_compares_the_best_with_it():
         res = rig.sweeper.result
         assert status.startswith("Done. Best heading"), rig.statuses
         assert sweep.circular_distance(res.best, 250) <= 3, res.best
-        assert re.search(r"Best 2[45]\d°, 3\d° anticlockwise of the reported 285° \(WC6H\), [3-5] dB stronger\.",
-                         status), status
+        assert re.search(r"Best 2[45]\d°, 3\d° anticlockwise of the reported 285° \(WC6H\), [3-5] dB stronger "
+                         r"than at 285°\.", status), status
         assert "long way" not in status  # which side it's on was settled by the move out, not a detour
         assert "S" not in rig.sim.commands()
 

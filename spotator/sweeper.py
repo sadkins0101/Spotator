@@ -10,7 +10,9 @@ rotator link and the TCI meter readings. Safety:
   end in abort(). The link's `closing` signal comes before it flushes and
   closes the socket, so the S goes out on the old connection.
 - Spotator's own Stop and Turn end a sweep too: Stop has already sent S, and a
-  Turn is the operator's new instruction, so the sweep just steps aside.
+  Turn is the operator's new instruction, so the sweep just steps aside. So
+  does a newer spot click starting its own sweep (take_over): its first turn
+  takes over from the old one.
 - A lost connection can't carry an S: the sweep ends and says so.
 
 Every heading read, sweeping or not, goes to a RangeTracker, so a sweep can be
@@ -60,6 +62,12 @@ class Sweeper(QObject):
         self._detoured: set[tuple[int | None, int]] = set()
         self.position = sweep.RangeTracker()
         """Which side of the overlap the rotator is on, from every heading read."""
+        self.reference_dbm: float | None = None
+        """The signal read at the reported heading, at rest, before the sweep (plans that turn there first)."""
+        self._reference_until: float | None = None
+        self._reference_readings: list[float] = []
+        self._seen: int | None = None
+        self._still_since = clock()
         self._data: list[sweep.PassData] = []
         self._last_meter = 0.0
         self._timer = QTimer(self)
@@ -79,7 +87,9 @@ class Sweeper(QObject):
         self.meters.meter(trx, dbm, t)
         if self._running and trx == self.trx:
             self._last_meter = t
-            if self._measuring():
+            if self._reference_until is not None:
+                self._reference_readings.append(dbm)
+            elif self._measuring():
                 self._data[-1].meter.append((t, dbm))
 
     def active_slice(self, trx: int, letter: str) -> None:
@@ -90,9 +100,10 @@ class Sweeper(QObject):
         """Where the rotator may be on its range, for planning a sweep from this heading."""
         return self.position.candidates_for(heading)
 
-    def why_not(self, trx: int | None) -> str | None:
-        """Why a sweep on this slice can't start now, or None if it can."""
-        if self._running:
+    def why_not(self, trx: int | None, running_ok: bool = False) -> str | None:
+        """Why a sweep on this slice can't start now, or None if it can.
+        running_ok: one running is no reason (it will be taken over)."""
+        if self._running and not running_ok:
             return "A sweep is already running."
         if not self.link.connected:
             return "The rotator isn't connected."
@@ -117,6 +128,9 @@ class Sweeper(QObject):
                 self._work.append((p.arc, p.direction))
         self._detours = 0
         self._detoured = set()
+        self.reference_dbm = None
+        self._reference_until = None
+        self._reference_readings = []
         self._running = True
         self._last_meter = self.clock()
         self.link.set_fast_poll(True)
@@ -137,6 +151,11 @@ class Sweeper(QObject):
             self._own = False
         self._end(f"Stopped: {reason}" + ("" if sent else " (no Stop could be sent: the rotator isn't connected)"))
 
+    def take_over(self, reason: str) -> None:
+        """Ends the running sweep without a Stop: a new sweep's first turn follows at once."""
+        if self._running:
+            self._end(f"Stopped: {reason}.")
+
     def live(self) -> sweep.Result | None:
         """The readings so far, for a plot that fills in as the sweep goes."""
         if self._running:
@@ -152,6 +171,11 @@ class Sweeper(QObject):
             self.abort("lost the rotator's heading")
             return
         now = self.clock()
+        if p.reference and sweep.circular_distance(heading, p.end) <= sweep.ON_TARGET_DEG:
+            # Already pointed there: no turn, only the wait for rest and the reading.
+            self._watch = sweep.PassWatch(p, heading, now, still_since=self._still_since)
+            self._say(f"Already at the reported heading {p.end:03d}°{self._name()}…")
+            return
         detour_ok = sweep.might_meet_stop(self.candidates(heading), heading, p)
         self._watch = sweep.PassWatch(p, heading, now, detour_ok)
         if p.measure:
@@ -181,8 +205,13 @@ class Sweeper(QObject):
         if not self._running or self._watch is None or self.plan is None:
             return
         now = self.clock()
-        if self._measuring() and now - self._last_meter > sweep.METER_STALE_S:
+        reading = self._measuring() or self._reference_until is not None
+        if reading and now - self._last_meter > sweep.METER_STALE_S:
             self.abort(f"no S-meter readings for {sweep.METER_STALE_S:.0f} s (is AetherSDR's TCI still on?)")
+            return
+        if self._reference_until is not None:
+            if now >= self._reference_until:
+                self._end_reference()
             return
         measuring = self._measuring()
         action = self._watch.check(now)
@@ -196,13 +225,35 @@ class Sweeper(QObject):
             self._replan()
         elif isinstance(action, sweep.Arrived):
             p = self._passes[self._index]
+            if p.reference:
+                self._reference_until = now + sweep.REFERENCE_S
+                self._reference_readings = []
+                self._last_meter = max(self._last_meter, now)
+                self._say(f"At the reported heading {p.end:03d}°{self._name()}: reading the signal there…")
+                return
             if p.measure and (p.arc, p.direction) in self._work:
                 self._work.remove((p.arc, p.direction))
-            self._index += 1
-            if self._index < len(self._passes):
-                self._begin_pass()
-            else:
-                self._finish()
+            self._next_pass()
+
+    def _next_pass(self) -> None:
+        self._index += 1
+        if self._index < len(self._passes):
+            self._begin_pass()
+        else:
+            self._finish()
+
+    def _end_reference(self) -> None:
+        readings = self._reference_readings
+        self._reference_until = None
+        if not readings:
+            self.abort("no S-meter readings at the reported heading")
+            return
+        self.reference_dbm = sum(readings) / len(readings)
+        self._next_pass()
+
+    def _name(self) -> str:
+        name = self.plan.reference_name if self.plan is not None else ""
+        return f" ({name})" if name else ""
 
     def _on_detour(self, action: sweep.Detour, measuring: bool) -> None:
         p = self._passes[self._index]
@@ -246,7 +297,7 @@ class Sweeper(QObject):
         text += "."
         assert self.plan is not None
         if self.plan.reference is not None:
-            versus = sweep.compare(result, self.plan.reference, self.plan.reference_name)
+            versus = sweep.compare(result, self.plan.reference, self.plan.reference_name, self.reference_dbm)
             if versus:
                 text += " " + versus
         if result.at_edge:
@@ -262,6 +313,7 @@ class Sweeper(QObject):
             self.result = self._analyze()
         self._running = False
         self._watch = None
+        self._reference_until = None
         self._timer.stop()
         self.link.set_fast_poll(False)
         self._say(text)
@@ -282,6 +334,8 @@ class Sweeper(QObject):
     # ── the link ──
     def _on_heading(self, azimuth: int, t: float) -> None:
         self.position.update(azimuth)
+        if azimuth != self._seen:
+            self._seen, self._still_since = azimuth, t
         if not self._running or self._watch is None:
             return
         self._watch.heading(azimuth, t)

@@ -60,6 +60,11 @@ OVER_TOL_DEG = 8
 ON_TARGET_DEG = 2
 REST_S = 2.0
 """Unchanged this long, on target, ends a pass."""
+SETTLE_S = 3.0
+"""Unchanged this long at the reported heading before reading the signal there: the ARCO can creep a
+last degree after 2 s at rest."""
+REFERENCE_S = 2.0
+"""How long the signal is read at the reported heading, at rest, before the sweep."""
 NO_MOTION_S = 6.0
 """Unchanged this long, away from the target, fails a pass: motion starts by ~2 s after M."""
 MAX_GAP_S = 3.0
@@ -184,6 +189,10 @@ class Pass:
     label: str
     arc: int | None = None
     """For a measured pass, which of the plan's arcs it sweeps."""
+    settle_s: float | None = None
+    """How long at rest on arrival ends it; None for REST_S."""
+    reference: bool = False
+    """The turn to the reported heading: the signal is read there, at rest, for REFERENCE_S."""
 
     @property
     def end(self) -> int:
@@ -224,13 +233,22 @@ class Plan:
     def full_circle(self) -> bool:
         return self.span is None
 
+    @property
+    def turns_first(self) -> bool:
+        """Whether it starts by turning to the reported heading and reading the signal there."""
+        return bool(self.passes) and self.passes[0].reference
+
     def describe(self) -> str:
         if self.span is None:
             return "Full circle"
         lo, hi = self.span
         half = int(round(cw_delta(lo, hi) / 2))
         centre = self.start_heading if self.centre is None else self.centre
-        text = f"Sector {lo:03d}°–{hi:03d}° (±{half}° around {centre:03d}°)"
+        if self.turns_first:
+            name = f" ({self.reference_name})" if self.reference_name else ""
+            text = f"Turn to the reported {centre:03d}°{name}, then sector {lo:03d}°–{hi:03d}° (±{half}° around it)"
+        else:
+            text = f"Sector {lo:03d}°–{hi:03d}° (±{half}° around {centre:03d}°)"
         if len(self.arcs) > 1:
             text += ", in two parts either side of the end stops"
         return text
@@ -244,7 +262,9 @@ class Plan:
                 length = circular_distance(at, p.end)
             else:
                 length = pass_length(at, p)
-            total += TURN_OVERHEAD_S + length / CRUISE_DEG_S + REST_S
+            total += TURN_OVERHEAD_S + length / CRUISE_DEG_S + (p.settle_s or REST_S)
+            if p.reference:
+                total += REFERENCE_S
             at = p.end
         return total
 
@@ -407,18 +427,30 @@ def _all_work(arcs: tuple[Arc, ...]) -> list[tuple[int, int]]:
 
 def plan_sector(heading: int, half_width: int, centre: int | None = None,
                 candidates: list[int] | None = None, stop: int = STOP_HEADING,
-                reference: int | None = None, reference_name: str = "") -> Plan:
+                reference: int | None = None, reference_name: str = "",
+                turn_first: bool = False) -> Plan:
     """±half_width around centre (the heading if None), measured both ways, from heading.
 
     candidates: where the rotator may be on its range (RangeTracker); None for
-    what the heading alone allows.
+    what the heading alone allows. turn_first: start with a plain turn to the
+    centre (the reported heading), and read the signal there at rest, then
+    sweep out to one edge, across to the other, and back.
     """
     half_width = max(SECTOR_MIN, min(SECTOR_MAX, int(half_width)))
     middle = heading if centre is None else int(centre) % 360
     lo, hi = (middle - half_width) % 360, (middle + half_width) % 360
     arcs = sector_arcs(lo, 2 * half_width, stop)
     found = candidates if candidates is not None else positions(heading, stop=stop)
-    passes = plan_work(heading, found, arcs, _all_work(arcs), stop)
+    if turn_first:
+        name = f" ({reference_name})" if reference_name else ""
+        turn = Pass(ANY_WAY, (middle,), False, f"Turning to the reported heading {middle:03d}°{name}",
+                    settle_s=SETTLE_S, reference=True)
+        # A plain turn: the controller goes to the nearest position that reads as the centre.
+        there = sorted({min(positions(middle, limit=RANGE_DEG, stop=stop), key=lambda c, m=m: abs(c - m))
+                        for m in (found or positions(heading, stop=stop))})
+        passes = (turn,) + plan_work(middle, there, arcs, _all_work(arcs), stop)
+    else:
+        passes = plan_work(heading, found, arcs, _all_work(arcs), stop)
     return Plan("sector", heading, passes, (lo, hi), arcs, middle, reference, reference_name)
 
 
@@ -487,17 +519,20 @@ class PassWatch:
     then followed until it arrives (Rerouted) or stops looking like one (Failed).
     """
 
-    def __init__(self, p: Pass, start_heading: int, now: float, detour_ok: bool = False) -> None:
+    def __init__(self, p: Pass, start_heading: int, now: float, detour_ok: bool = False,
+                 still_since: float | None = None) -> None:
+        """still_since: when the heading last changed, for a pass that sends nothing (already there)."""
         self.p = p
         self.index = 0
         self.detour_ok = detour_ok
         self.detouring = False
+        self.rest_s = p.settle_s if p.settle_s is not None else REST_S
         self._last_az = start_heading
         self._progress = 0.0
         self._best = 0.0
         self._moved = False
-        self._last_change = now
-        self._sent_at = now
+        self._last_change = now if still_since is None else still_since
+        self._sent_at = self._last_change
         self._cum = cumulative(start_heading, p) if p.direction != ANY_WAY else []
         self._round = 0.0
         """Degrees gone the long way since the turn back."""
@@ -554,7 +589,7 @@ class PassWatch:
             remaining = circular_distance(az, p.end)
         still = now - self._last_change
         if remaining <= ON_TARGET_DEG:
-            if still >= REST_S and now - self._sent_at >= REST_S:
+            if still >= self.rest_s and now - self._sent_at >= self.rest_s:
                 return Arrived(az)
             return None
         if still >= NO_MOTION_S and now - self._sent_at >= NO_MOTION_S:
@@ -732,17 +767,20 @@ def _half_power_edges(smooth: dict[int, float], k: int, bin_deg: int) -> tuple[f
     return found[0], found[1]
 
 
-def compare(result: Result, reference: int, name: str = "", bin_deg: int = BIN_DEG) -> str | None:
-    """The best heading against the reported one (a callbook's great-circle heading, say), from the
-    binned averages: how far apart, and how much stronger. None without a best heading."""
+def compare(result: Result, reference: int, name: str = "", at_reference: float | None = None,
+            bin_deg: int = BIN_DEG) -> str | None:
+    """The best heading against the reported one (a callbook's great-circle heading, say): how far
+    apart, and how much stronger. The level at the reported heading is its bin's, averaged with
+    at_reference (dBm read there at rest) when there is one. None without a best heading."""
     if result.best is None or not result.average:
         return None
     reference %= 360
     what = f"the reported {reference:03d}°" + (f" ({name})" if name else "")
     smooth = _smooth(result.average, bin_deg)
-    ref_level = smooth.get(nearest_bin(reference, bin_deg))
-    if ref_level is None:
+    levels = [v for v in (smooth.get(nearest_bin(reference, bin_deg)), at_reference) if v is not None]
+    if not levels:
         return f"{what[0].upper()}{what[1:]} wasn't swept, so it can't be compared."
+    ref_level = sum(levels) / len(levels)
     best_level = smooth.get(nearest_bin(result.best, bin_deg), max(smooth.values()))
     gap = best_level - ref_level
     apart = signed_delta(reference, result.best)
@@ -752,7 +790,8 @@ def compare(result: Result, reference: int, name: str = "", bin_deg: int = BIN_D
         return (f"{what[0].upper()}{what[1:]} is as good: {result.best:03d}° is only {max(gap, 0.0):.1f} dB "
                 "stronger, within the readings' scatter.")
     way = "clockwise" if apart > 0 else "anticlockwise"
-    return f"Best {result.best:03d}°, {abs(apart):.0f}° {way} of {what}, {gap:.0f} dB stronger."
+    return (f"Best {result.best:03d}°, {abs(apart):.0f}° {way} of {what}, "
+            f"{gap:.0f} dB stronger than at {reference:03d}°.")
 
 
 def bin_noise(average: dict[int, float], bin_deg: int = BIN_DEG) -> float:

@@ -225,6 +225,22 @@ def test_the_reported_heading_is_the_middle_wc6h():
     assert plan.estimate_s() > plan_sector(274, 45).estimate_s() + 20
 
 
+def test_turning_to_the_reported_heading_first():
+    """Antenna at 210°, a spot reported at 275°: a plain turn there, a reading at rest, then ±45° both ways."""
+    plan = plan_sector(210, 45, centre=275, candidates=[210], reference=275, reference_name="WC6H",
+                       turn_first=True)
+    assert plan.turns_first and plan.span == (230, 320)
+    first = plan.passes[0]
+    assert (first.direction, first.waypoints, first.measure, first.reference) == (ANY_WAY, (275,), False, True)
+    assert first.label == "Turning to the reported heading 275° (WC6H)" and first.settle_s == sweep.SETTLE_S
+    # The controller turns there its own way, round to -85: then out to one edge, across, and back.
+    assert shape(plan)[1:] == [(ACW, (230,), False), (CW, (320,), True), (ACW, (230,), True)]
+    assert plan.describe() == "Turn to the reported 275° (WC6H), then sector 230°–320° (±45° around it)"
+    assert plan.estimate_s() > plan_sector(210, 45, centre=275, candidates=[210]).estimate_s() - 60
+    # From either side, unknown: the plain turn settles it (275° only reads one way).
+    assert shape(plan_sector(210, 45, centre=275, reference=275, turn_first=True))[1:] == shape(plan)[1:]
+
+
 def test_a_sector_across_the_stops_is_swept_in_two_parts():
     plan = plan_sector(100, 60, centre=180, candidates=[100])
     assert len(plan.arcs) == 2
@@ -456,7 +472,13 @@ def test_the_best_heading_against_the_reported_one():
     res = analyze(cw, acw, (215, 355))
     assert circular_distance(res.best, 258) <= 2
     text = sweep.compare(res, 295, "WC6H")
-    assert re.fullmatch(r"Best 2[56]\d°, 3\d° anticlockwise of the reported 295° \(WC6H\), [3-5] dB stronger\.", text), text
+    assert re.fullmatch(r"Best 2[56]\d°, 3\d° anticlockwise of the reported 295° \(WC6H\), "
+                        r"[3-5] dB stronger than at 295°\.", text), text
+    # A reading at rest at the reported heading counts too, averaged with its bin.
+    level_295 = res.peak_dbm - 12
+    text = sweep.compare(res, 295, "WC6H", at_reference=level_295)
+    assert re.fullmatch(r"Best 2[56]\d°, 3\d° anticlockwise of the reported 295° \(WC6H\), "
+                        r"[6-9] dB stronger than at 295°\.", text), text
     assert sweep.compare(res, res.best, "WC6H") == f"That's the reported {res.best:03d}° (WC6H)."
     near = sweep.compare(res, 264)
     assert near.startswith("The reported 264° is as good:") and "within the readings' scatter" in near

@@ -11,6 +11,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QKeyEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QDialog,
     QHBoxLayout,
@@ -261,6 +262,12 @@ class SweepWindow(QDialog):
         row.addWidget(self.circle_radio)
         row.addStretch(1)
         layout.addLayout(row)
+        self.on_click_box = QCheckBox("Sweep each clicked spot")
+        self.on_click_box.setChecked(_flag(store.value("sweep/on_click", False)))
+        layout.addWidget(self.on_click_box)
+        self.on_click_note = WrappedLabel("")
+        self.on_click_note.setStyleSheet("QLabel { color: #9aa4b2; }")
+        layout.addWidget(self.on_click_note)
         self.preview = QLabel("")
         self.preview.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.preview)
@@ -295,6 +302,7 @@ class SweepWindow(QDialog):
         self.width_spin.valueChanged.connect(self._remember)
         self.sector_radio.toggled.connect(self._remember)
         self.around_box.activated.connect(self._remember)
+        self.on_click_box.toggled.connect(self._remember)
         sweeper.statusChanged.connect(self.status.setText)
         sweeper.runningChanged.connect(lambda _on: self._refresh())
         link.headingChanged.connect(self.plot.set_heading)
@@ -319,9 +327,34 @@ class SweepWindow(QDialog):
         candidates = self.sweeper.candidates(heading)
         if self.circle_radio.isChecked():
             return sweep.plan_full_circle(heading, candidates=candidates, reference=ref, reference_name=name)
-        centre = ref if ref is not None and self._around() == AROUND_REPORTED else None
-        return sweep.plan_sector(heading, self.width_spin.value(), centre=centre, candidates=candidates,
-                                 reference=ref, reference_name=name)
+        around_reported = ref is not None and self._around() == AROUND_REPORTED
+        return sweep.plan_sector(heading, self.width_spin.value(), centre=ref if around_reported else None,
+                                 candidates=candidates, reference=ref, reference_name=name,
+                                 turn_first=around_reported)
+
+    @property
+    def sweeps_clicks(self) -> bool:
+        return self.on_click_box.isChecked()
+
+    def sweep_reported(self, heading: int, name: str) -> str | None:
+        """A spot click's sweep: turn to its reported heading, read the signal there, then sweep
+        ±N° around it. A running sweep gives way (the latest click wins). Says why not, or None."""
+        self._fill_slices(self.sweeper.meters, self.sweeper.clock())
+        trx = self.chosen_trx()
+        why = self.sweeper.why_not(trx, running_ok=True)
+        antenna = self.link.heading
+        if why is None and antenna is None:
+            why = "Waiting for the rotator's heading."
+        if why is not None:
+            return why
+        assert trx is not None and antenna is not None
+        plan = sweep.plan_sector(antenna, self.width_spin.value(), centre=heading,
+                                 candidates=self.sweeper.candidates(antenna), reference=heading,
+                                 reference_name=name, turn_first=True)
+        self.sweeper.take_over(f"a newer spot click, {name or f'{heading:03d}°'}, takes over")
+        self.sweeper.start(plan, trx)
+        self._refresh()
+        return None
 
     def _around(self) -> str:
         return self.around_box.currentData() or AROUND_REPORTED
@@ -373,6 +406,7 @@ class SweepWindow(QDialog):
         store.setValue("sweep/half_width", self.width_spin.value())
         store.setValue("sweep/mode", "circle" if self.circle_radio.isChecked() else "sector")
         store.setValue("sweep/around", self._around())
+        store.setValue("sweep/on_click", self.on_click_box.isChecked())
         self._refresh()
 
     def _refresh(self) -> None:
@@ -403,6 +437,11 @@ class SweepWindow(QDialog):
                 text += " The Turn box is empty, so it's around the antenna's heading."
             self.preview.setText(text)
         self._label_around()
+        note = (f"A spot clicked in AetherSDR or on the map turns to its reported heading, reads the signal "
+                f"there, then sweeps ±{self.width_spin.value()}° around it, in place of Turn automatically. "
+                "A newer click takes over; a spot with no heading never moves the rotator.")
+        if self.on_click_note.text() != note:
+            self.on_click_note.setText(note)
         span = plan.span if plan is not None else (preview.span if preview is not None else None)
         self.plot.set_data(self.sweeper.live(), span)
 
@@ -466,6 +505,11 @@ class SweepWindow(QDialog):
         if self.sweeper.running:
             self.sweeper.abort("the Beam Sweep window was closed")
         super().closeEvent(event)
+
+
+def _flag(value: object) -> bool:
+    """A saved true/false: QSettings' INI files give strings back."""
+    return value is True or str(value).lower() in ("true", "1")
 
 
 def _int(value: object, default: int) -> int:
