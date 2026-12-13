@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QKeyEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -32,12 +32,36 @@ HINT = ("Tune a slice to a steady carrier, such as a beacon or a broadcast stati
         "stops the rotator; while a sweep runs, spot clicks don't turn it.")
 
 
-NO_METER = "No S-meter readings from AetherSDR's TCI yet"
+NO_METER = "No S-meter readings yet"
 
 
 def _point(cx: float, cy: float, heading: float, r: float) -> QPointF:
     a = math.radians(heading)
     return QPointF(cx + r * math.sin(a), cy - r * math.cos(a))
+
+
+class WrappedLabel(QLabel):
+    """A word-wrapped label that asks for the height its text needs at its width, so a
+    small window can't squeeze it over the plot."""
+
+    def __init__(self, text: str = "") -> None:
+        super().__init__(text)
+        self.setWordWrap(True)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        if self.text() and self.width() > 0:
+            hint.setHeight(max(hint.height(), self.heightForWidth(self.width())))
+        return hint
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self.updateGeometry()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.updateGeometry()
 
 
 class PolarPlot(QWidget):
@@ -226,13 +250,9 @@ class SweepWindow(QDialog):
         self.plot = PolarPlot()
         layout.addWidget(self.plot, 1)
 
-        self.status = QLabel("")
-        self.status.setWordWrap(True)
-        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status = WrappedLabel()
         layout.addWidget(self.status)
-        hint = QLabel(HINT)
-        hint.setWordWrap(True)
-        hint.setTextFormat(Qt.TextFormat.PlainText)
+        hint = WrappedLabel(HINT)
         hint.setStyleSheet("QLabel { color: #9aa4b2; }")
         layout.addWidget(hint)
 

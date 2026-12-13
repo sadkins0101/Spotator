@@ -129,6 +129,7 @@ class FeedTab(QWidget):
         self.ssid = QSpinBox()
         self.ssid.setRange(0, 15)
         self.ssid.setSpecialValueText("none")
+        self.ssid.setMinimumWidth(self.ssid.sizeHint().width())  # never squeezed to "ione"
         self.ssid.setToolTip(
             "Log in as CALL-n instead of CALL. Some cluster software drops the older\n"
             "session when the same call logs in twice, so if AetherSDR is logged in to\n"
@@ -213,7 +214,7 @@ class FeedTab(QWidget):
         self.command.setPlaceholderText("Type a cluster command (e.g. sh/dx 20, set/filter, bye)")
         self.command.returnPressed.connect(self._send)
         self.send = QPushButton("Send")
-        self.send.setFixedWidth(60)
+        self.send.setMinimumWidth(60)
         self.send.setAutoDefault(False)
         self.send.clicked.connect(self._send)
         clear = QPushButton("Clear")
