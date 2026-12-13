@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import random
+import re
 
 import pytest
 
@@ -13,12 +14,14 @@ from spotator.sweep import (
     Pass,
     PassData,
     PassWatch,
+    RangeTracker,
     Send,
     SliceMeters,
     Track,
     analyze,
     chain,
     circular_distance,
+    pass_length,
     plan_full_circle,
     plan_sector,
 )
@@ -80,22 +83,177 @@ def test_sector_plan():
     assert plan_sector(10, 1).span == (0, 20)  # clamped to SECTOR_MIN
 
 
-def test_full_circle_starts_from_the_anticlockwise_end():
-    # Plainly on the anticlockwise half: straight there.
+def shape(plan):
+    return [(p.direction, p.waypoints, p.measure) for p in plan.passes]
+
+
+def test_a_full_circle_starts_from_the_nearer_end():
+    # Plainly on the anticlockwise half: straight to the anticlockwise end.
     plan = plan_full_circle(300)
-    assert [(p.direction, p.waypoints, p.measure) for p in plan.passes] == [
+    assert shape(plan) == [
         (ACW, (180,), False),
         (CW, (270, 0, 90, 180), True),
         (ACW, (90, 0, 270, 180), True)]
     assert plan.span is None and plan.full_circle
-    assert plan_full_circle(0).passes[0].waypoints == (270, 180)
-    # Clockwise half or the overlap: to north first, by whichever way the controller picks.
-    for heading in (90, 150, 200, 224):
+    assert plan.passes[1].label == "Sweeping clockwise, a full circle"
+    assert plan.passes[2].label == "Sweeping back anticlockwise"
+    assert plan_full_circle(0).passes[0].waypoints == (270, 180)  # a tie: the anticlockwise end
+    # Plainly on the clockwise half: to the clockwise end, and the first sweep goes anticlockwise.
+    assert shape(plan_full_circle(90)) == [
+        (CW, (180,), False),
+        (ACW, (90, 0, 270, 180), True),
+        (CW, (270, 0, 90, 180), True)]
+    # In the overlap with nothing to say which side: to north first, by whichever way the controller picks.
+    for heading in (150, 200, 224):
         first = plan_full_circle(heading).passes[0]
         assert (first.direction, first.waypoints, first.measure) == (ANY_WAY, (0,), False), heading
+    # Known (the tracker saw it get there): from the nearer end, no trip to north.
+    assert shape(plan_full_circle(200, candidates=[200]))[0] == (ACW, (180,), False)
+    assert shape(plan_full_circle(200, candidates=[200]))[1][0] == ACW
+    assert shape(plan_full_circle(200, candidates=[-160]))[1][0] == CW
     # Already at north: no needless 1° move (the ARCO might ignore it and look stuck).
-    assert plan_full_circle(1).passes[0].direction == ACW
+    assert plan_full_circle(1).passes[0].direction == CW
     assert plan_full_circle(359).passes[0].direction == ACW
+
+
+# ── the rotator's range ──
+
+
+def test_positions_on_the_range():
+    assert sweep.positions(100) == [100]
+    assert sweep.positions(200) == [-160, 200]  # the overlap: either side
+    assert sweep.positions(130) == [-230, 130]  # just past the nominal stop, allowed for
+    assert sweep.positions(130, limit=sweep.RANGE_DEG) == [130]
+    assert sweep.heading_at(-160) == 200 and sweep.heading_at(225) == 225
+
+
+def test_the_tracker_learns_the_side_and_follows_it():
+    t = RangeTracker()
+    t.update(200)
+    assert t.candidates == [-160, 200] and t.known is None
+    for h in (190, 160, 130):  # anticlockwise, still in reach of both sides
+        t.update(h)
+    assert t.known is None
+    t.update(120)  # out past the anticlockwise stop's reach: only the clockwise side fits
+    assert t.known == 120
+    for h in range(125, 360 + 35, 5):  # on round through north, tracked all the way
+        t.update(h % 360)
+    assert t.known == 30  # 030°, past north
+
+    t = RangeTracker()
+    t.update(200)
+    for h in range(195, -80, -5):  # the long way round, anticlockwise: only one side has the room
+        t.update(h % 360)
+    assert t.known == -75
+
+    t.update(255)  # a jump that can't be followed (missed polls): start again from the heading
+    assert t.known == -105
+    t.reset()
+    assert t.candidates == [] and t.candidates_for(200) == [-160, 200]
+    t.update(200)
+    t.update(150)
+    assert t.candidates_for(150) == [-210, 150]
+    assert t.candidates_for(40) == [40]  # not the latest heading: what the heading alone allows
+
+
+# ── planning a sector ──
+
+
+def test_sector_arcs():
+    assert sweep.sector_arcs(55, 90) == (sweep.Arc(55, 90, (55,)),)
+    assert sweep.sector_arcs(135, 90) == (sweep.Arc(135, 90, (-225, 135)),)  # just fits either side
+    assert sweep.sector_arcs(180, 360) == (sweep.Arc(180, 360, (-180,)),)  # a full circle
+    # ±60° around south: wider than the overlap, so two parts, one from each side.
+    assert sweep.sector_arcs(120, 120) == (sweep.Arc(120, 105, (120,)), sweep.Arc(135, 105, (-225,)))
+
+
+def walk(plan, start):
+    """Where the rotator goes on its range for this plan, from a start position, as the ARCO would take it.
+
+    Checks every turn is less than 160° ahead when sent; returns every position
+    passed and, per direction, the headings measured.
+    """
+    m, at = start, plan.start_heading
+    trail = [m]
+    measured = {CW: set(), ACW: set()}
+    for p in plan.passes:
+        if p.direction == ANY_WAY:
+            m = min(sweep.positions(p.end, limit=sweep.RANGE_DEG), key=lambda c: abs(c - m))
+        else:
+            for ahead in _ahead_when_sent(at, p):
+                assert 0 < ahead < 180 - 20, (plan, p, ahead)
+            length = pass_length(at, p)
+            if p.measure:
+                for k in range(int(length) + 1):
+                    measured[p.direction].add(round(m + p.direction * k) % 360)
+            m += p.direction * length
+        trail.append(m)
+        at = p.end
+    return trail, measured
+
+
+@pytest.mark.parametrize("centre", range(0, 360, 15))
+@pytest.mark.parametrize("half", (10, 45, 60, 90, 170))
+def test_every_sector_is_swept_both_ways_without_meeting_a_stop(centre, half):
+    for heading in (0, 100, 150, 180, 210, 260):
+        for side in sweep.positions(heading, limit=sweep.RANGE_DEG):
+            for known in (True, False):
+                plan = plan_sector(heading, half, centre=centre, candidates=[side] if known else None)
+                trail, measured = walk(plan, side)
+                assert all(abs(m) <= sweep.RANGE_DEG for m in trail), (heading, side, known, trail)
+                lo = (centre - half) % 360
+                wanted = {(lo + k) % 360 for k in range(2 * half + 1)}
+                assert wanted <= measured[CW] and wanted <= measured[ACW], (heading, side, known)
+
+
+def test_the_reported_heading_is_the_middle_wc6h():
+    """Antenna at 210°, WC6H reported at 274°: ±45° covers 229°-319°, wherever the antenna starts."""
+    plan = plan_sector(210, 45, centre=274, candidates=[210], reference=274, reference_name="WC6H")
+    assert plan.span == (229, 319)
+    assert plan.describe() == "Sector 229°–319° (±45° around 274°)"
+    assert plan.reference == 274 and plan.reference_name == "WC6H"
+    # On the clockwise side at 210°, it can't go on clockwise past the stop: round through north instead.
+    assert shape(plan) == [
+        (ACW, (126, 43, 319), False), (ACW, (229,), True), (CW, (319,), True)]
+    # On the anticlockwise side, 229° is just ahead.
+    assert shape(plan_sector(210, 45, centre=274, candidates=[-150])) == [
+        (CW, (229,), False), (CW, (319,), True), (ACW, (229,), True)]
+    # Not knowing which: to 319°, the end only one side reaches, by whichever way the controller picks.
+    assert shape(plan_sector(210, 45, centre=274)) == [
+        (ANY_WAY, (319,), False), (ACW, (229,), True), (CW, (319,), True)]
+    # The estimate counts the move out to the sector.
+    assert plan.estimate_s() > plan_sector(274, 45).estimate_s() + 20
+
+
+def test_a_sector_across_the_stops_is_swept_in_two_parts():
+    plan = plan_sector(100, 60, centre=180, candidates=[100])
+    assert len(plan.arcs) == 2
+    assert plan.describe() == "Sector 120°–240° (±60° around 180°), in two parts either side of the end stops"
+    assert [p.label for p in plan.passes] == [
+        "Moving to the start, 120°",
+        "Sweeping clockwise to 225°",
+        "Sweeping back anticlockwise to 120°",
+        "Moving round to the other side of the end stops, 240°",
+        "Sweeping anticlockwise to 135°",
+        "Sweeping back clockwise to 240°"]
+
+
+def test_the_rest_is_planned_again_after_the_long_way_round():
+    arcs = sweep.sector_arcs(155, 90)
+    # Arrived at 245° (-115) the long way: sweep from here, both ways still to do.
+    passes = sweep.plan_work(245, [-115], arcs, [(0, CW), (0, ACW)])
+    assert [(p.direction, p.waypoints, p.measure) for p in passes] == [(ACW, (155,), True), (CW, (245,), True)]
+    # Only the interrupted way left.
+    assert [(p.direction, p.waypoints) for p in sweep.plan_work(155, [-205], arcs, [(0, CW)])] == [(CW, (245,))]
+    assert sweep.plan_work(155, [-205], arcs, []) == ()
+
+
+def test_which_passes_may_meet_a_stop():
+    p = Pass(CW, (160,), True, "")
+    assert not sweep.might_meet_stop([100], 100, p)
+    assert sweep.might_meet_stop([-160, 200], 200, Pass(CW, (245,), True, ""))  # +200 can't go on
+    assert not sweep.might_meet_stop([-160], 200, Pass(CW, (245,), True, ""))
+    assert not sweep.might_meet_stop([0], 0, Pass(ANY_WAY, (200,), False, ""))
 
 
 def test_estimates_follow_the_measured_turn_times():
@@ -120,7 +278,7 @@ def drive(watch: PassWatch, readings, until: float, step: float = 0.1):
             actions.append((round(t, 1), a))
             if isinstance(a, Send):
                 watch.sent(t)
-            if isinstance(a, Arrived | Failed):
+            if isinstance(a, Arrived | Failed | sweep.Rerouted):
                 break
         t = round(t + step, 6)
     return actions
@@ -147,14 +305,50 @@ def test_a_full_circle_pass_sends_each_waypoint_ahead_of_time_and_arrives():
     assert t_end >= 1.5 + 36 + sweep.REST_S
 
 
-def test_wrong_way_fails():
-    """An end stop makes the ARCO go the long way: the heading moves against the pass."""
+def test_wrong_way_with_no_stop_in_the_way_fails():
+    """The front panel or another program: the heading moves against the pass."""
     p = Pass(CW, (270,), True, "")
     w = PassWatch(p, 180, 0.0)
     actions = drive(w, ramp(180, ACW, 200), 30)
     assert isinstance(actions[-1][1], Failed)
-    assert "wrong way" in actions[-1][1].text
+    assert "wrong way" in actions[-1][1].text and "no end stop in the way" in actions[-1][1].text
     assert actions[-1][0] < 3.0  # caught within a degree or few
+
+
+def detour_readings(start, way, length, speed=10.0, back_after=None):
+    """The long way round: `length` degrees going `way`; optionally turning back after back_after degrees."""
+    readings = ramp(start, way, length, speed=speed)
+    if back_after is not None:
+        t_turn = 1.5 + back_after / speed
+        at = (start + way * back_after) % 360
+        readings = [(t, a) for t, a in readings if t <= t_turn] + \
+                   [(t, a) for t, a in ramp(at, -way, 60, t0=0.5, speed=speed)
+                    for t in [t + t_turn] if t > t_turn]
+    return readings
+
+
+def test_the_long_way_round_is_followed_to_the_waypoint():
+    """At 155° on the clockwise side, M245 can't go on clockwise past the stop: the ARCO goes 270° the other way."""
+    w = PassWatch(Pass(CW, (245,), True, ""), 155, 0.0, detour_ok=True)
+    actions = drive(w, ramp(155, ACW, 270), 60)
+    kinds = [type(a).__name__ for _, a in actions]
+    assert kinds == ["Detour", "Rerouted"], actions
+    assert actions[0][1].target == 245 and actions[0][0] < 3.0
+    assert actions[1][1].heading == 245 and actions[1][0] >= 1.5 + 27 + sweep.REST_S
+    assert w.detouring
+
+
+@pytest.mark.parametrize("readings, why", [
+    (detour_readings(155, ACW, 270, back_after=60), "turned back at"),
+    ([(t, a) for t, a in ramp(155, ACW, 100)], "stopped at 055° while going the long way round to 245°"),
+    (ramp(155, ACW, 270, speed=3.0), "took over"),
+    (ramp(155, ACW, 300), "went past 245°"),
+])
+def test_a_long_way_round_that_doesnt_behave_like_one_fails(readings, why):
+    w = PassWatch(Pass(CW, (245,), True, ""), 155, 0.0, detour_ok=True)
+    actions = drive(w, readings, 120)
+    assert isinstance(actions[0][1], sweep.Detour)
+    assert isinstance(actions[-1][1], Failed) and why in actions[-1][1].text, actions
 
 
 def test_a_last_degree_creeping_in_after_the_turnaround_is_not_wrong():
@@ -253,6 +447,22 @@ def test_a_peak_at_the_sector_edge_is_flagged():
     acw = sweep_points(160, 60, ACW, 170, 0, 0.2, rng)
     res = analyze(cw, acw, (100, 160))
     assert res.at_edge
+
+
+def test_the_best_heading_against_the_reported_one():
+    rng = random.Random(4)
+    cw = sweep_points(215, 140, CW, 258, 4, 0.5, rng)
+    acw = sweep_points(355, 140, ACW, 258, 4, 0.5, rng)
+    res = analyze(cw, acw, (215, 355))
+    assert circular_distance(res.best, 258) <= 2
+    text = sweep.compare(res, 295, "WC6H")
+    assert re.fullmatch(r"Best 2[56]\d°, 3\d° anticlockwise of the reported 295° \(WC6H\), [3-5] dB stronger\.", text), text
+    assert sweep.compare(res, res.best, "WC6H") == f"That's the reported {res.best:03d}° (WC6H)."
+    near = sweep.compare(res, 264)
+    assert near.startswith("The reported 264° is as good:") and "within the readings' scatter" in near
+    assert sweep.compare(res, 100) == "The reported 100° wasn't swept, so it can't be compared."
+    assert sweep.compare(analyze([], [], (0, 90)), 45) is None
+    assert sweep.bin_noise(res.average) < 1.0
 
 
 def test_no_readings_no_best():

@@ -10,11 +10,18 @@ centered on north; see the arco repo's docs/arco-gs232a-protocol.md, §3 and §7
 - The controller picks the way round, and GS-232A never says which side of the
   overlap the rotator is on. One M can't ask for the long way, so a pass is a
   chain of waypoints, each sent while it is less than 180° ahead in the wanted
-  direction. If the rotator turns the other way anyway (an end stop, another
-  program, the front panel), the pass fails and the sweep stops.
+  direction.
 - The end stops are near south and the overlap (135°-225°) reads the same from
-  both sides. So a full circle runs south to south through north, starting
-  from the anticlockwise end.
+  both sides. RangeTracker follows the headings to tell which side it's on;
+  passes are planned on the rotator's own range, so they never meet a stop
+  when it knows. A sector across the stops that's wider than the overlap is
+  swept in two parts, one from each side.
+- When it can't know, and the controller goes the long way round at a stop
+  (the heading moves against the pass), that's a detour, not a fault: the
+  readings from it are dropped, the rotator is let arrive, and the rest of the
+  sweep is planned again from there, repeating the pass it interrupted. A turn
+  the wrong way where no stop could be in the way (the front panel, another
+  program), or a detour that doesn't behave like one, still stops the sweep.
 - Motion starts 1.2-2.0 s after M, ramps for about 5 s at each end of a turn
   and cruises at ~9.7°/s. Moving continuously is far quicker than stepping.
 - The heading comes from C polls; AetherSDR's S-meter (rx_smeter, every
@@ -30,6 +37,7 @@ centered on north; see the arco repo's docs/arco-gs232a-protocol.md, §3 and §7
 from __future__ import annotations
 
 import bisect
+import itertools
 import math
 from dataclasses import dataclass, field
 
@@ -64,6 +72,19 @@ STOP_HEADING = 180
 """Where the end stops are: south, on a north-centered rotator."""
 OVERLAP_DEG = 45
 """How far each side of the end stops the 450° overlap reaches."""
+RANGE_DEG = 180 + OVERLAP_DEG
+"""How far the rotator turns each way from the far side of its stops (north here): 225° on a 450° rotator."""
+TRACK_TOL_DEG = 10
+"""Room past the nominal stops when working out which side of the overlap the rotator is on."""
+PLAN_MARGIN_DEG = 0
+"""How far planned passes keep from the nominal stops."""
+DETOUR_NEAR_DEG = 30
+"""A turn the wrong way counts as the controller going the long way round only on a pass that
+ends this close to an end stop, or past it, from some position the rotator may be at."""
+DETOUR_MAX_S = 1.5 * (5.5 + 360 / 9.5)
+"""The long way round taking longer than this (half as long again as a full turn) is a fault."""
+MAX_DETOURS = 3
+"""Times a sweep lets the rotator go the long way round, at most once for each pass."""
 SECTOR_MIN, SECTOR_MAX, SECTOR_DEFAULT = 10, 170, 45
 """The half-width of a sector sweep, ° each side of the current heading."""
 CRUISE_DEG_S = 9.5
@@ -90,6 +111,66 @@ def nearest_bin(heading: float, bin_deg: int = BIN_DEG) -> int:
     return int(math.floor((heading % 360) / bin_deg + 0.5) * bin_deg) % 360
 
 
+# ── where the rotator is on its range ────────────────────────────────────────
+#
+# Positions on the rotator's own range are in degrees from the far side of the
+# end stops (north here), clockwise positive: -RANGE_DEG to RANGE_DEG. A
+# heading in the overlap has two; GS-232A only ever reports the heading.
+
+
+def far_heading(stop: int = STOP_HEADING) -> int:
+    """The heading opposite the end stops: the middle of the rotator's range."""
+    return (stop + 180) % 360
+
+
+def positions(heading: float, limit: float = RANGE_DEG + TRACK_TOL_DEG, stop: int = STOP_HEADING) -> list[int]:
+    """Every position on the range that reads as this heading: one, or two in the overlap."""
+    base = int(round(signed_delta(far_heading(stop), heading)))
+    return [m for m in (base - 360, base, base + 360) if -limit <= m <= limit]
+
+
+def heading_at(position: float, stop: int = STOP_HEADING) -> int:
+    return int(round(far_heading(stop) + position)) % 360
+
+
+class RangeTracker:
+    """Which side of the overlap the rotator is on, from the headings it has reported.
+
+    Every candidate position moves with each change of heading; one that would
+    have gone past an end stop is dropped. A move out of the overlap, or the
+    long way round past it, leaves one. Start again after a disconnection:
+    nobody knows what turned it meanwhile.
+    """
+
+    def __init__(self, stop: int = STOP_HEADING) -> None:
+        self.stop = stop
+        self.candidates: list[int] = []
+        self.last: int | None = None
+
+    def reset(self) -> None:
+        self.candidates, self.last = [], None
+
+    def update(self, heading: int) -> None:
+        fresh = positions(heading, stop=self.stop)
+        if self.last is not None and self.candidates:
+            d = int(round(signed_delta(self.last, heading)))
+            moved = [c + d for c in self.candidates]
+            self.candidates = [c for c in moved if c in fresh] or fresh
+        else:
+            self.candidates = fresh
+        self.last = heading
+
+    def candidates_for(self, heading: int) -> list[int]:
+        """The candidates if they are up to date with this heading, else what the heading alone allows."""
+        if self.last == heading and self.candidates:
+            return list(self.candidates)
+        return positions(heading, stop=self.stop)
+
+    @property
+    def known(self) -> int | None:
+        return self.candidates[0] if len(self.candidates) == 1 else None
+
+
 # ── planning ─────────────────────────────────────────────────────────────────
 
 
@@ -101,10 +182,26 @@ class Pass:
     """Headings 0-359 in order; the last is where the pass ends."""
     measure: bool
     label: str
+    arc: int | None = None
+    """For a measured pass, which of the plan's arcs it sweeps."""
 
     @property
     def end(self) -> int:
         return self.waypoints[-1]
+
+
+@dataclass(frozen=True)
+class Arc:
+    """A stretch to sweep both ways: `width` degrees clockwise from heading `lo`, placed on the range."""
+
+    lo: int
+    width: int
+    starts: tuple[int, ...]
+    """Where its anticlockwise end can sit on the range; two when it fits either side of the overlap."""
+
+    @property
+    def hi(self) -> int:
+        return (self.lo + self.width) % 360
 
 
 @dataclass(frozen=True)
@@ -115,6 +212,13 @@ class Plan:
     passes: tuple[Pass, ...]
     span: tuple[int, int] | None
     """The swept sector as (anticlockwise edge, clockwise edge); None for a full circle."""
+    arcs: tuple[Arc, ...] = ()
+    centre: int | None = None
+    """A sector's middle; the start heading if None."""
+    reference: int | None = None
+    """The reported heading (the Turn box) to compare the best one with, if any."""
+    reference_name: str = ""
+    """What the reference is, e.g. a callsign; "" for none."""
 
     @property
     def full_circle(self) -> bool:
@@ -125,7 +229,11 @@ class Plan:
             return "Full circle"
         lo, hi = self.span
         half = int(round(cw_delta(lo, hi) / 2))
-        return f"Sector {lo:03d}°–{hi:03d}° (±{half}° around {self.start_heading:03d}°)"
+        centre = self.start_heading if self.centre is None else self.centre
+        text = f"Sector {lo:03d}°–{hi:03d}° (±{half}° around {centre:03d}°)"
+        if len(self.arcs) > 1:
+            text += ", in two parts either side of the end stops"
+        return text
 
     def estimate_s(self) -> float:
         """Roughly how long the whole sweep takes, from the ARCO's measured turn times."""
@@ -176,36 +284,166 @@ def cumulative(start: float, p: Pass) -> list[float]:
     return out
 
 
-def plan_sector(heading: int, half_width: int) -> Plan:
-    """±half_width around heading: out anticlockwise to one edge, then clockwise and back, measuring both."""
-    half_width = max(SECTOR_MIN, min(SECTOR_MAX, int(half_width)))
-    lo, hi = (heading - half_width) % 360, (heading + half_width) % 360
-    passes = (
-        Pass(ACW, chain(heading, lo, ACW), False, f"Moving to the start, {lo:03d}°"),
-        Pass(CW, chain(lo, hi, CW), True, f"Sweeping clockwise to {hi:03d}°"),
-        Pass(ACW, chain(hi, lo, ACW), True, f"Sweeping back anticlockwise to {lo:03d}°"),
-    )
-    return Plan("sector", heading, passes, (lo, hi))
+def _range_pass(frm: int, to: int, measure: bool, label: str, arc: int | None = None,
+                stop: int = STOP_HEADING) -> Pass:
+    """A pass between two positions on the range, the only way the rotator can go between them."""
+    direction = CW if to > frm else ACW
+    total = abs(to - frm)
+    if total <= SINGLE_MAX_DEG:
+        points = [to]
+    else:
+        n = math.ceil(total / STEP_DEG)
+        points = [frm + direction * round(total * i / n) for i in range(1, n)] + [to]
+    return Pass(direction, tuple(heading_at(m, stop) for m in points), measure, label, arc)
 
 
-def plan_full_circle(heading: int, stop: int = STOP_HEADING) -> Plan:
-    """South to south through north, clockwise then back, from the anticlockwise end.
+def sector_arcs(lo: int, width: int, stop: int = STOP_HEADING) -> tuple[Arc, ...]:
+    """The sector as arcs that each fit on the range, keeping PLAN_MARGIN_DEG clear of the stops.
 
-    The heading alone doesn't say which side of the overlap the rotator is on.
-    Unless it is plainly on the anticlockwise half, it goes to the far side
-    from the stops first (north on this station), by whichever way the
-    controller picks, and works anticlockwise from there.
+    One arc if it fits on one side of the overlap or the other. A sector across
+    the stops that's wider than the overlap fits neither: it becomes two arcs,
+    from its anticlockwise edge round to the clockwise stop, and from the
+    anticlockwise stop on to its clockwise edge. They overlap near the stops.
     """
-    far = (stop + 180) % 360
+    limit = RANGE_DEG - PLAN_MARGIN_DEG
+    starts = positions(lo, limit=limit, stop=stop)
+    fits = tuple(a for a in starts if a + width <= limit)
+    if fits:
+        return (Arc(lo % 360, width, fits),)
+    a = max(starts)
+    rest_hi = a + width - 360
+    return (Arc(lo % 360, limit - a, (a,)),
+            Arc(heading_at(-limit, stop), rest_hi + limit, (-limit,)))
+
+
+def plan_work(heading: int, candidates: list[int], arcs: tuple[Arc, ...],
+              work: list[tuple[int, int]], stop: int = STOP_HEADING) -> tuple[Pass, ...]:
+    """Passes that sweep each (arc, direction) in work, from heading.
+
+    candidates are where the rotator may be on its range (RangeTracker). When
+    it's known, every pass is planned on the range and never meets a stop.
+    When it isn't, and the plans for each possibility differ, the first move
+    goes to a heading outside the overlap by whichever way the controller
+    picks, and the rest is planned from there.
+    """
+    if not work:
+        return ()
+    candidates = list(candidates) or positions(heading, stop=stop)
+    if len(candidates) == 1:
+        return _plan_from(candidates[0], arcs, work, stop)[0]
+    plans = [_plan_from(c, arcs, work, stop) for c in candidates]
+    shapes = {tuple((p.direction, p.waypoints, p.measure) for p in passes) for passes, _ in plans}
+    if len(shapes) == 1:
+        return plans[0][0]  # the same turns whichever side it's on
+    usable = [start for _, start in plans if len(positions(heading_at(start, stop), stop=stop)) == 1]
+    if usable:
+        target = min(usable, key=lambda t: (sum(abs(c - t) for c in candidates), t))
+        label = f"Moving to the start, {heading_at(target, stop):03d}°"
+    else:
+        target = 0
+        label = f"Moving to {far_heading(stop):03d}° first"
+    first = Pass(ANY_WAY, (heading_at(target, stop),), False, label)
+    return (first,) + _plan_from(target, arcs, work, stop)[0]
+
+
+def _plan_from(at: int, arcs: tuple[Arc, ...], work: list[tuple[int, int]],
+               stop: int) -> tuple[tuple[Pass, ...], int]:
+    """The shortest way to do the work from a known position; and where its first sweep starts."""
+    needed: dict[int, list[int]] = {}
+    for arc, direction in work:
+        needed.setdefault(arc, [])
+        if direction not in needed[arc]:
+            needed[arc].append(direction)
+    best: tuple | None = None
+    for order in itertools.permutations(sorted(needed)):
+        options = []
+        for i in order:
+            arc, dirs = arcs[i], needed[i]
+            choices = []
+            for a in arc.starts:
+                lo_m, hi_m = a, a + arc.width
+                if len(dirs) == 2:
+                    choices += [(i, lo_m, hi_m, True), (i, hi_m, lo_m, True)]
+                elif dirs[0] == CW:
+                    choices.append((i, lo_m, hi_m, False))
+                else:
+                    choices.append((i, hi_m, lo_m, False))
+            options.append(choices)
+        for combo in itertools.product(*options):
+            pos, cost, hi_first = at, 0.0, 0
+            for _i, frm, to, back in combo:
+                cost += abs(frm - pos) + abs(to - frm) * (2 if back else 1)
+                pos = frm if back else to
+                hi_first += frm > to
+            key = (cost, hi_first, order, combo)
+            if best is None or key < best[0]:
+                best = (key, combo)
+    assert best is not None
     passes: list[Pass] = []
-    at = heading
-    if not OVERLAP_DEG <= cw_delta(stop, heading) <= 180 and circular_distance(heading, far) > ON_TARGET_DEG:
-        passes.append(Pass(ANY_WAY, (far,), False, f"Moving to {far:03d}° first"))
-        at = far
-    passes.append(Pass(ACW, chain(at, stop, ACW), False, f"Moving to the start, {stop:03d}°"))
-    passes.append(Pass(CW, chain(stop, stop, CW, full=True), True, "Sweeping clockwise, a full circle"))
-    passes.append(Pass(ACW, chain(stop, stop, ACW, full=True), True, "Sweeping back anticlockwise"))
-    return Plan("circle", heading, tuple(passes), None)
+    pos = at
+    first_start: int | None = None
+    for n, (i, frm, to, back) in enumerate(best[1]):
+        if abs(frm - pos) > ON_TARGET_DEG:
+            label = (f"Moving to the start, {heading_at(frm, stop):03d}°" if n == 0 else
+                     f"Moving round to the other side of the end stops, {heading_at(frm, stop):03d}°")
+            passes.append(_range_pass(pos, frm, False, label, stop=stop))
+        if first_start is None:
+            first_start = frm
+        width = abs(to - frm)
+        for k, (a, b) in enumerate(((frm, to), (to, frm)) if back else ((frm, to),)):
+            way = "clockwise" if b > a else "anticlockwise"
+            again = "back " if k else ""
+            label = (f"Sweeping {again}{way}, a full circle" if width >= 360 and not k else
+                     f"Sweeping {again}{way}" if width >= 360 else
+                     f"Sweeping {again}{way} to {heading_at(b, stop):03d}°")
+            passes.append(_range_pass(a, b, True, label, i, stop))
+        pos = frm if back else to
+    return tuple(passes), (first_start if first_start is not None else at)
+
+
+def _all_work(arcs: tuple[Arc, ...]) -> list[tuple[int, int]]:
+    return [(i, d) for i in range(len(arcs)) for d in (CW, ACW)]
+
+
+def plan_sector(heading: int, half_width: int, centre: int | None = None,
+                candidates: list[int] | None = None, stop: int = STOP_HEADING,
+                reference: int | None = None, reference_name: str = "") -> Plan:
+    """±half_width around centre (the heading if None), measured both ways, from heading.
+
+    candidates: where the rotator may be on its range (RangeTracker); None for
+    what the heading alone allows.
+    """
+    half_width = max(SECTOR_MIN, min(SECTOR_MAX, int(half_width)))
+    middle = heading if centre is None else int(centre) % 360
+    lo, hi = (middle - half_width) % 360, (middle + half_width) % 360
+    arcs = sector_arcs(lo, 2 * half_width, stop)
+    found = candidates if candidates is not None else positions(heading, stop=stop)
+    passes = plan_work(heading, found, arcs, _all_work(arcs), stop)
+    return Plan("sector", heading, passes, (lo, hi), arcs, middle, reference, reference_name)
+
+
+def plan_full_circle(heading: int, stop: int = STOP_HEADING, candidates: list[int] | None = None,
+                     reference: int | None = None, reference_name: str = "") -> Plan:
+    """South to south through north (on this station), clockwise and back, from whichever end is nearer.
+
+    The heading alone doesn't say which side of the overlap the rotator is on;
+    when nothing else does either, it goes to the far side from the stops
+    first (north on this station), by whichever way the controller picks.
+    """
+    arcs = sector_arcs(stop, 360, stop)
+    found = candidates if candidates is not None else positions(heading, stop=stop)
+    passes = plan_work(heading, found, arcs, _all_work(arcs), stop)
+    return Plan("circle", heading, passes, None, arcs, None, reference, reference_name)
+
+
+def might_meet_stop(candidates: list[int], heading: int, p: Pass) -> bool:
+    """Whether this pass, from some position the rotator may be at, ends near or past an end stop:
+    where the controller may take the long way round."""
+    if p.direction == ANY_WAY:
+        return False
+    reach = pass_length(heading, p)
+    return any(abs(c + p.direction * reach) >= RANGE_DEG - DETOUR_NEAR_DEG
+               for c in (candidates or positions(heading)))
 
 
 # ── watching a pass ──────────────────────────────────────────────────────────
@@ -226,16 +464,34 @@ class Failed:
     text: str
 
 
+@dataclass(frozen=True)
+class Detour:
+    """The controller is going the long way round to `target`: an end stop is in the way."""
+
+    target: int
+
+
+@dataclass(frozen=True)
+class Rerouted:
+    """The long way round has arrived: plan the rest from here."""
+
+    heading: int
+
+
 class PassWatch:
     """Follows one pass: says when to send the next waypoint, when it has ended, and when it went wrong.
 
     The caller sends the first waypoint itself, then calls sent(), heading()
-    for every poll reply and check() regularly.
+    for every poll reply and check() regularly. With detour_ok, a turn the
+    wrong way is taken as the controller going the long way round (Detour),
+    then followed until it arrives (Rerouted) or stops looking like one (Failed).
     """
 
-    def __init__(self, p: Pass, start_heading: int, now: float) -> None:
+    def __init__(self, p: Pass, start_heading: int, now: float, detour_ok: bool = False) -> None:
         self.p = p
         self.index = 0
+        self.detour_ok = detour_ok
+        self.detouring = False
         self._last_az = start_heading
         self._progress = 0.0
         self._best = 0.0
@@ -243,6 +499,10 @@ class PassWatch:
         self._last_change = now
         self._sent_at = now
         self._cum = cumulative(start_heading, p) if p.direction != ANY_WAY else []
+        self._round = 0.0
+        """Degrees gone the long way since the turn back."""
+        self._round_best = 0.0
+        self._round_expected = 0.0
 
     @property
     def target(self) -> int:
@@ -260,18 +520,28 @@ class PassWatch:
         if d:
             self._moved = True
             self._last_change = now
-            if self.p.direction != ANY_WAY:
+            if self.detouring:
+                self._round -= d * self.p.direction
+                self._round_best = max(self._round_best, self._round)
+            elif self.p.direction != ANY_WAY:
                 self._progress += d * self.p.direction
                 self._best = max(self._best, self._progress)
         self._last_az = azimuth
 
-    def check(self, now: float) -> Send | Arrived | Failed | None:
+    def check(self, now: float) -> Send | Arrived | Detour | Rerouted | Failed | None:
         p, az = self.p, self._last_az
+        if self.detouring:
+            return self._check_detour(now)
         if p.direction != ANY_WAY:
             way = "clockwise" if p.direction == CW else "anticlockwise"
             if self._best - self._progress > BACK_TOL_DEG:
-                return Failed(f"The rotator turned the wrong way at {az:03d}° (this pass goes {way}): "
-                              "an end stop, the front panel or another program")
+                if self.detour_ok:
+                    self.detouring = True
+                    self._round = self._round_best = self._best - self._progress
+                    self._round_expected = 360 - (self._cum[self.index] - self._best)
+                    return Detour(self.target)
+                return Failed(f"The rotator turned the wrong way at {az:03d}° (this pass goes {way}), "
+                              "with no end stop in the way: the front panel or another program")
             total = self._cum[-1]
             if self._progress > total + OVER_TOL_DEG:
                 return Failed(f"The rotator went past {p.end:03d}° to {az:03d}°: "
@@ -293,6 +563,24 @@ class PassWatch:
                               "the front panel, another program or an end stop")
             return Failed(f"No movement {NO_MOTION_S:.0f} s after the turn to {self.target:03d}°: "
                           "check the rotator (the ARCO's 3dB BEAM option ignores small moves)")
+        return None
+
+    def _check_detour(self, now: float) -> Rerouted | Failed | None:
+        az, target = self._last_az, self.target
+        if self._round_best - self._round > BACK_TOL_DEG:
+            return Failed(f"The rotator turned back at {az:03d}° while going the long way round to "
+                          f"{target:03d}°: the front panel or another program")
+        if self._round > self._round_expected + OVER_TOL_DEG:
+            return Failed(f"The rotator went past {target:03d}° on its way round, to {az:03d}°: "
+                          "the front panel or another program")
+        if now - self._sent_at > DETOUR_MAX_S:
+            return Failed(f"The long way round to {target:03d}° took over {DETOUR_MAX_S:.0f} s: check the rotator")
+        still = now - self._last_change
+        if circular_distance(az, target) <= ON_TARGET_DEG:
+            return Rerouted(az) if still >= REST_S else None
+        if still >= NO_MOTION_S:
+            return Failed(f"The rotator stopped at {az:03d}° while going the long way round to {target:03d}°: "
+                          "the front panel, another program or an end stop")
         return None
 
 
@@ -442,6 +730,37 @@ def _half_power_edges(smooth: dict[int, float], k: int, bin_deg: int) -> tuple[f
             return None
         found.append(edge)
     return found[0], found[1]
+
+
+def compare(result: Result, reference: int, name: str = "", bin_deg: int = BIN_DEG) -> str | None:
+    """The best heading against the reported one (a callbook's great-circle heading, say), from the
+    binned averages: how far apart, and how much stronger. None without a best heading."""
+    if result.best is None or not result.average:
+        return None
+    reference %= 360
+    what = f"the reported {reference:03d}°" + (f" ({name})" if name else "")
+    smooth = _smooth(result.average, bin_deg)
+    ref_level = smooth.get(nearest_bin(reference, bin_deg))
+    if ref_level is None:
+        return f"{what[0].upper()}{what[1:]} wasn't swept, so it can't be compared."
+    best_level = smooth.get(nearest_bin(result.best, bin_deg), max(smooth.values()))
+    gap = best_level - ref_level
+    apart = signed_delta(reference, result.best)
+    if abs(apart) <= ON_TARGET_DEG:
+        return f"That's {what}."
+    if gap <= max(1.0, 2 * bin_noise(result.average, bin_deg)):
+        return (f"{what[0].upper()}{what[1:]} is as good: {result.best:03d}° is only {max(gap, 0.0):.1f} dB "
+                "stronger, within the readings' scatter.")
+    way = "clockwise" if apart > 0 else "anticlockwise"
+    return f"Best {result.best:03d}°, {abs(apart):.0f}° {way} of {what}, {gap:.0f} dB stronger."
+
+
+def bin_noise(average: dict[int, float], bin_deg: int = BIN_DEG) -> float:
+    """How far the binned averages scatter about their smoothed curve (RMS, dB)."""
+    if len(average) < 3:
+        return 0.0
+    smooth = _smooth(average, bin_deg)
+    return math.sqrt(sum((average[k] - smooth[k]) ** 2 for k in average) / len(average))
 
 
 def _smooth(bins: dict[int, float], bin_deg: int) -> dict[int, float]:

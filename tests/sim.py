@@ -38,6 +38,8 @@ class SimConfig:
     stop_decel_deg_s2: float = 4.0
     mech_start: float | None = None
     """ArcoRotator: where it starts on its 450° range (-225 to 225), for a side of the overlap; else `azimuth`."""
+    half_range: float = 225.0
+    """ArcoRotator: how far it turns each way from north; 225 for 450°, 180 for a 360° rotator stopping at south."""
     late_every: int = 0
     """Hold every n-th C reply back by late_s, so later replies queue behind it, as over Wi-Fi."""
     late_s: float = 0.0
@@ -120,6 +122,7 @@ class ArcoRotator:
         self.accel = cfg.accel_deg_s2
         self.stop_decel = cfg.stop_decel_deg_s2
         self.start_delay = cfg.start_delay_s
+        self.LO, self.HI = -cfg.half_range, cfg.half_range
         start = cfg.mech_start if cfg.mech_start is not None else cfg.azimuth
         if start > self.HI:
             start -= 360

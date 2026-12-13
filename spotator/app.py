@@ -1556,9 +1556,14 @@ class MainWindow(QMainWindow):
     def _on_vnc_closed(self, *_args: object) -> None:
         self._vnc = None
 
+    def _sweep_reported(self) -> tuple[int, str | None] | None:
+        """The Turn box's heading and its spot's callsign, for a sweep around the reported heading."""
+        value = self._box_heading()
+        return None if value is None else (value, self._box_call)
+
     def _open_sweep(self) -> None:
         if self._sweep_window is None:
-            self._sweep_window = SweepWindow(self.sweeper, self.rotator, self)
+            self._sweep_window = SweepWindow(self.sweeper, self.rotator, self, self._sweep_reported)
             self._sweep_window.set_theme(themes.resolve(self.cfg.theme))
         self._sweep_window.show()
         self._sweep_window.raise_()

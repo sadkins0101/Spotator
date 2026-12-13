@@ -12,6 +12,12 @@ rotator link and the TCI meter readings. Safety:
 - Spotator's own Stop and Turn end a sweep too: Stop has already sent S, and a
   Turn is the operator's new instruction, so the sweep just steps aside.
 - A lost connection can't carry an S: the sweep ends and says so.
+
+Every heading read, sweeping or not, goes to a RangeTracker, so a sweep can be
+planned for the side of the overlap the rotator is on. When the controller
+goes the long way round anyway, the sweep follows it (sweep.PassWatch), drops
+what it read on the way, and plans the rest again from where it arrives, at
+most once for each pass and MAX_DETOURS times in all.
 """
 
 from __future__ import annotations
@@ -47,6 +53,13 @@ class Sweeper(QObject):
         self._own = False
         self._index = 0
         self._watch: sweep.PassWatch | None = None
+        self._passes: list[sweep.Pass] = []
+        self._work: list[tuple[int, int]] = []
+        """(arc, direction) still to measure."""
+        self._detours = 0
+        self._detoured: set[tuple[int | None, int]] = set()
+        self.position = sweep.RangeTracker()
+        """Which side of the overlap the rotator is on, from every heading read."""
         self._data: list[sweep.PassData] = []
         self._last_meter = 0.0
         self._timer = QTimer(self)
@@ -73,6 +86,10 @@ class Sweeper(QObject):
         self.meters.active(trx, letter)
 
     # ── control ──
+    def candidates(self, heading: int) -> list[int]:
+        """Where the rotator may be on its range, for planning a sweep from this heading."""
+        return self.position.candidates_for(heading)
+
     def why_not(self, trx: int | None) -> str | None:
         """Why a sweep on this slice can't start now, or None if it can."""
         if self._running:
@@ -93,6 +110,13 @@ class Sweeper(QObject):
         self.plan, self.trx, self.result = plan, trx, None
         self._data = []
         self._index = 0
+        self._passes = list(plan.passes)
+        self._work = []
+        for p in plan.passes:
+            if p.measure and p.arc is not None and (p.arc, p.direction) not in self._work:
+                self._work.append((p.arc, p.direction))
+        self._detours = 0
+        self._detoured = set()
         self._running = True
         self._last_meter = self.clock()
         self.link.set_fast_poll(True)
@@ -122,13 +146,14 @@ class Sweeper(QObject):
     # ── passes ──
     def _begin_pass(self) -> None:
         assert self.plan is not None
-        p = self.plan.passes[self._index]
+        p = self._passes[self._index]
         heading = self.link.heading
         if heading is None:
             self.abort("lost the rotator's heading")
             return
         now = self.clock()
-        self._watch = sweep.PassWatch(p, heading, now)
+        detour_ok = sweep.might_meet_stop(self.candidates(heading), heading, p)
+        self._watch = sweep.PassWatch(p, heading, now, detour_ok)
         if p.measure:
             self._data.append(sweep.PassData(p.direction))
             self._data[-1].headings.append((now, heading))
@@ -149,7 +174,8 @@ class Sweeper(QObject):
 
     def _measuring(self) -> bool:
         return (self._running and self.plan is not None and bool(self._data)
-                and self.plan.passes[self._index].measure)
+                and self._watch is not None and not self._watch.detouring
+                and self._passes[self._index].measure)
 
     def _tick(self) -> None:
         if not self._running or self._watch is None or self.plan is None:
@@ -158,17 +184,54 @@ class Sweeper(QObject):
         if self._measuring() and now - self._last_meter > sweep.METER_STALE_S:
             self.abort(f"no S-meter readings for {sweep.METER_STALE_S:.0f} s (is AetherSDR's TCI still on?)")
             return
+        measuring = self._measuring()
         action = self._watch.check(now)
         if isinstance(action, sweep.Send):
             self._send(action.heading)
         elif isinstance(action, sweep.Failed):
             self.abort(action.text)
+        elif isinstance(action, sweep.Detour):
+            self._on_detour(action, measuring)
+        elif isinstance(action, sweep.Rerouted):
+            self._replan()
         elif isinstance(action, sweep.Arrived):
+            p = self._passes[self._index]
+            if p.measure and (p.arc, p.direction) in self._work:
+                self._work.remove((p.arc, p.direction))
             self._index += 1
-            if self._index < len(self.plan.passes):
+            if self._index < len(self._passes):
                 self._begin_pass()
             else:
                 self._finish()
+
+    def _on_detour(self, action: sweep.Detour, measuring: bool) -> None:
+        p = self._passes[self._index]
+        key = (p.arc, p.direction)
+        if (p.measure and key in self._detoured) or self._detours >= sweep.MAX_DETOURS:
+            self.abort("the rotator went the long way round again, so its end stops aren't where "
+                       "Spotator expects (a 450° range with the stops near south). A full circle may still work")
+            return
+        self._detours += 1
+        if p.measure:
+            self._detoured.add(key)
+        if measuring and self._data:
+            self._data.pop()  # this pass is done again once the rotator is round
+        self._say(f"An end stop is in the way, so the rotator is going the long way round to "
+                  f"{action.target:03d}°. Readings from this turn are left out; the sweep carries on from there…")
+
+    def _replan(self) -> None:
+        """After the long way round: the side of the overlap is known now, so plan what's left from here."""
+        assert self.plan is not None
+        heading = self.link.heading
+        if heading is None:
+            self.abort("lost the rotator's heading")
+            return
+        self._passes = list(sweep.plan_work(heading, self.candidates(heading), self.plan.arcs, self._work))
+        self._index = 0
+        if self._passes:
+            self._begin_pass()
+        else:
+            self._finish()
 
     def _finish(self) -> None:
         result = self._analyze()
@@ -181,9 +244,17 @@ class Sweeper(QObject):
         if result.width_deg is not None:
             text += f"; -3 dB beamwidth {result.width_deg:.0f}°"
         text += "."
+        assert self.plan is not None
+        if self.plan.reference is not None:
+            versus = sweep.compare(result, self.plan.reference, self.plan.reference_name)
+            if versus:
+                text += " " + versus
         if result.at_edge:
             text += " The beam doesn't fall away on both sides inside the sector, so the peak may be outside it: " \
                     "try a wider sweep."
+        if self._detours:
+            text += (" The rotator went the long way round at an end stop" +
+                     (" once" if self._detours == 1 else f" {self._detours} times") + "; the sweep carried on.")
         self._end(text)
 
     def _end(self, text: str) -> None:
@@ -210,6 +281,7 @@ class Sweeper(QObject):
 
     # ── the link ──
     def _on_heading(self, azimuth: int, t: float) -> None:
+        self.position.update(azimuth)
         if not self._running or self._watch is None:
             return
         self._watch.heading(azimuth, t)
@@ -228,6 +300,7 @@ class Sweeper(QObject):
         self.abort("the rotator connection is closing")
 
     def _on_connected(self, on: bool) -> None:
+        self.position.reset()  # whatever turned it meanwhile, nobody saw
         if not on and self._running:
             self._end("Stopped: lost the rotator. No Stop could be sent, so it may finish its current "
                       "leg on its own.")

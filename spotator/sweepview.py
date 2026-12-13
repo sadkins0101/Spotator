@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import math
 
+from collections.abc import Callable
+
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QKeyEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
@@ -201,14 +203,20 @@ class PolarPlot(QWidget):
         return path
 
 
+AROUND_REPORTED, AROUND_ANTENNA = "reported", "antenna"
+
+
 class SweepWindow(QDialog):
     REFRESH_MS = 250
 
-    def __init__(self, sweeper: Sweeper, link: RotatorLink, parent: QWidget | None = None) -> None:
+    def __init__(self, sweeper: Sweeper, link: RotatorLink, parent: QWidget | None = None,
+                 reported: Callable[[], tuple[int, str | None] | None] | None = None) -> None:
+        """reported() gives the heading in the main window's Turn box and its callsign, if any."""
         super().__init__(parent)
         self.setWindowTitle("Beam Sweep")
         self.setModal(False)
         self.sweeper, self.link = sweeper, link
+        self._reported = reported or (lambda: None)
         self._picked = False
         store = settings.store()
 
@@ -236,10 +244,20 @@ class SweepWindow(QDialog):
         group.addButton(self.sector_radio)
         group.addButton(self.circle_radio)
         (self.circle_radio if store.value("sweep/mode", "sector") == "circle" else self.sector_radio).setChecked(True)
+        self.around_box = QComboBox()
+        self.around_box.addItem("the reported heading", AROUND_REPORTED)
+        self.around_box.addItem("the antenna's heading", AROUND_ANTENNA)
+        self.around_box.setToolTip("The reported heading is the one in the Turn box: a spot's great-circle "
+                                   "heading from the callbook. Sweeping around it shows whether your "
+                                   "installation does better a little to one side.")
+        around = store.value("sweep/around", AROUND_REPORTED)
+        self.around_box.setCurrentIndex(max(0, self.around_box.findData(around)))
         row.addWidget(self.sector_radio)
         row.addWidget(self.width_spin)
-        row.addWidget(QLabel("around the current heading"))
-        row.addSpacing(16)
+        row.addWidget(QLabel("around"))
+        row.addWidget(self.around_box, 1)
+        layout.addLayout(row)
+        row = QHBoxLayout()
         row.addWidget(self.circle_radio)
         row.addStretch(1)
         layout.addLayout(row)
@@ -276,6 +294,7 @@ class SweepWindow(QDialog):
         close.clicked.connect(self.close)
         self.width_spin.valueChanged.connect(self._remember)
         self.sector_radio.toggled.connect(self._remember)
+        self.around_box.activated.connect(self._remember)
         sweeper.statusChanged.connect(self.status.setText)
         sweeper.runningChanged.connect(lambda _on: self._refresh())
         link.headingChanged.connect(self.plot.set_heading)
@@ -295,9 +314,17 @@ class SweepWindow(QDialog):
         heading = self.link.heading
         if heading is None:
             return None
+        reported = self._reported()
+        ref, name = (reported[0], reported[1] or "") if reported is not None else (None, "")
+        candidates = self.sweeper.candidates(heading)
         if self.circle_radio.isChecked():
-            return sweep.plan_full_circle(heading)
-        return sweep.plan_sector(heading, self.width_spin.value())
+            return sweep.plan_full_circle(heading, candidates=candidates, reference=ref, reference_name=name)
+        centre = ref if ref is not None and self._around() == AROUND_REPORTED else None
+        return sweep.plan_sector(heading, self.width_spin.value(), centre=centre, candidates=candidates,
+                                 reference=ref, reference_name=name)
+
+    def _around(self) -> str:
+        return self.around_box.currentData() or AROUND_REPORTED
 
     def chosen_trx(self) -> int | None:
         data = self.slice_box.currentData()
@@ -345,6 +372,7 @@ class SweepWindow(QDialog):
         store = settings.store()
         store.setValue("sweep/half_width", self.width_spin.value())
         store.setValue("sweep/mode", "circle" if self.circle_radio.isChecked() else "sector")
+        store.setValue("sweep/around", self._around())
         self._refresh()
 
     def _refresh(self) -> None:
@@ -369,13 +397,19 @@ class SweepWindow(QDialog):
             self.preview.setText("Connect the rotator to plan a sweep.")
         else:
             first = "Next sweep: " if self.sweeper.result is not None else ""
-            self.preview.setText(f"{first}{preview.describe()}: about {_duration(preview.estimate_s())}.")
+            text = f"{first}{preview.describe()}: about {_duration(preview.estimate_s())}."
+            if (not self.circle_radio.isChecked() and self._around() == AROUND_REPORTED
+                    and preview.reference is None):
+                text += " The Turn box is empty, so it's around the antenna's heading."
+            self.preview.setText(text)
+        self._label_around()
         span = plan.span if plan is not None else (preview.span if preview is not None else None)
         self.plot.set_data(self.sweeper.live(), span)
 
         for w in (self.slice_box, self.sector_radio, self.circle_radio, self.width_spin):
             w.setEnabled(not running)
         self.width_spin.setEnabled(not running and self.sector_radio.isChecked())
+        self.around_box.setEnabled(not running and self.sector_radio.isChecked())
         self.start_button.setEnabled(not running and self.link.connected)
         self.stop_button.setEnabled(self.link.connected)
         res = self.sweeper.result
@@ -385,6 +419,19 @@ class SweepWindow(QDialog):
             self.best_button.setText(f"Turn to Best ({res.best:03d}°)")
         else:
             self.best_button.setText("Turn to Best")
+
+    def _label_around(self) -> None:
+        reported = self._reported()
+        if reported is None:
+            text = "the reported heading (the Turn box is empty)"
+        else:
+            text = f"the reported heading, {reported[0]:03d}°" + (f" ({reported[1]})" if reported[1] else "")
+        if self.around_box.itemText(0) != text:
+            self.around_box.setItemText(0, text)
+        heading = self.link.heading
+        text = "the antenna's heading" + (f", {heading:03d}°" if heading is not None else "")
+        if self.around_box.itemText(1) != text:
+            self.around_box.setItemText(1, text)
 
     def _fill_slices(self, meters: sweep.SliceMeters, now: float) -> None:
         heard = meters.heard(now)

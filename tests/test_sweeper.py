@@ -68,6 +68,70 @@ def test_a_full_circle_from_the_far_side_of_the_overlap():
         assert_every_turn_was_less_than_180_ahead(rig.sim.moves[1:])
 
 
+def test_the_long_way_round_is_followed_and_the_sweep_carries_on():
+    """Planned for the anticlockwise side of the overlap, but the rotator is on the clockwise side at 200°.
+
+    The move to 155° goes as planned; the sweep clockwise to 245° can't go on past the stop, so the ARCO
+    goes 270° the other way. Spotator follows it round, leaves those readings out, and sweeps from there.
+    """
+    with Rig(scale=14, best=200, azimuth=200, mech_start=200) as rig:
+        plan = sweep.plan_sector(200, 45, candidates=[-160])
+        status = rig.run(plan, 220)
+        res = rig.sweeper.result
+        assert status.startswith("Done. Best heading"), rig.statuses
+        assert "went the long way round at an end stop once; the sweep carried on" in status
+        assert any("going the long way round to 245°" in s for s in rig.statuses)
+        assert sweep.circular_distance(res.best, 200) <= 3, res.best
+        assert res.both_ways and not res.at_edge
+        assert [c for c in rig.sim.commands() if c != "C"] == ["M155", "M245", "M155", "M245"]
+        assert "S" not in rig.sim.commands()
+        assert all(sweep.circular_distance(h, 200) <= 50 for h in res.cw)  # nothing from the way round
+        assert rig.sweeper.position.known == -115  # it knows the side now
+
+
+def test_a_sector_across_the_stops_is_swept_in_two_parts():
+    """±60° around south can't be swept from either side alone: one part from each, never touching a stop."""
+    with Rig(scale=14, best=190, azimuth=100) as rig:
+        plan = sweep.plan_sector(100, 60, centre=180, candidates=rig.sweeper.candidates(100))
+        assert len(plan.arcs) == 2
+        status = rig.run(plan, 260)
+        res = rig.sweeper.result
+        assert status.startswith("Done. Best heading"), rig.statuses
+        assert "long way" not in status
+        assert sweep.circular_distance(res.best, 190) <= 3, res.best
+        assert res.both_ways and not res.at_edge
+        assert {(120 + 5 * k) % 360 for k in range(25)} <= set(res.average)  # 120°-240°, all of it
+        swept = [p for _t, p in rig.sim.rotator.history]
+        assert max(swept) <= 225 and min(swept) >= -225
+        assert "S" not in rig.sim.commands()
+
+
+def test_a_sweep_around_the_reported_heading_compares_the_best_with_it():
+    """Like WC6H: reported 285°, the antenna at 210° on the clockwise side, the beam really best at 250°."""
+    with Rig(scale=14, best=250, azimuth=210, mech_start=210) as rig:
+        plan = sweep.plan_sector(210, 70, centre=285, candidates=rig.sweeper.candidates(210),
+                                 reference=285, reference_name="WC6H")
+        assert plan.span == (215, 355)
+        status = rig.run(plan, 220)
+        res = rig.sweeper.result
+        assert status.startswith("Done. Best heading"), rig.statuses
+        assert sweep.circular_distance(res.best, 250) <= 3, res.best
+        assert re.search(r"Best 2[45]\d°, 3\d° anticlockwise of the reported 285° \(WC6H\), [3-5] dB stronger\.",
+                         status), status
+        assert "long way" not in status  # which side it's on was settled by the move out, not a detour
+        assert "S" not in rig.sim.commands()
+
+
+def test_a_rotator_whose_stops_arent_where_expected_is_stopped_after_going_round_twice_for_one_pass():
+    """A 360° rotator stopping at south: no sector across south fits either way, so it keeps going round."""
+    with Rig(scale=14, best=180, azimuth=150, mech_start=150, half_range=180) as rig:
+        plan = sweep.plan_sector(150, 30, centre=180, candidates=rig.sweeper.candidates(150))
+        status = rig.run(plan, 300)
+        assert status.startswith("Stopped: the rotator went the long way round again"), rig.statuses
+        assert "A full circle may still work" in status
+        assert wait_until(lambda: "S" in rig.sim.commands(), 1000)
+
+
 def test_a_front_panel_turn_mid_sweep_stops_it():
     with Rig(scale=10, best=130, azimuth=100) as rig:
         assert rig.sweeper.start(sweep.plan_sector(100, 40), 0)
