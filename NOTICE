@@ -1,0 +1,26 @@
+Spotator
+Copyright (C) 2026 the Spotator contributors
+Licensed under the GNU General Public License, version 3 or later (see LICENSE).
+
+Code ported from AetherSDR
+--------------------------
+Parts of Spotator are Python ports of AetherSDR (https://github.com/aethersdr/AetherSDR):
+
+  spotator/dxspot.py       src/core/DxSpot.h, src/core/DxSpotLineParser.{h,cpp},
+                           and the line handling in src/core/DxClusterClient.cpp
+  spotator/cluster.py      src/core/DxClusterClient.{h,cpp}
+  spotator/cty.py          src/core/CtyDatParser.{h,cpp}
+  spotator/spotsources.py  src/gui/DxClusterDialog.cpp (the Cluster and RBN tabs) and
+                           src/gui/DxClusterStartupCommandsDialog.cpp
+  tests/test_dxspot.py     tests/dx_spot_line_parser_test.cpp
+
+  Copyright (C) 2024-2026 AetherSDR Contributors
+  Licensed under the GNU General Public License, version 3 or later.
+
+Each of these files carries the same notice at its top.
+
+Data
+----
+spotator/data/cty.dat is AD1C's country file (https://www.country-files.com/), under
+its MIT-style licence, and the map outlines are from Natural Earth (public domain).
+See spotator/data/NOTICE.md for both.

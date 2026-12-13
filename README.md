@@ -12,6 +12,7 @@ Spotator is a small desktop app that sits beside [AetherSDR](https://github.com/
 2. **Looks the station up** on QRZ.com (XML subscription), falling back to HamQTH (free). It shows the call, frequency, name and location.
 3. **Works out the heading,** short path and long path, with distances, and draws it on an azimuthal-equidistant map: every straight line from the centre is a true beam heading.
 4. **Turns the rotator** when you press **Turn**, press the Turn hotkey, double-click a spot in the history, or, with *Turn automatically* on, as soon as the click resolves.
+5. **Shows the band's activity,** if you like: spots from a DX cluster and the Reverse Beacon Network, on the same map. See [Cluster and RBN spots on the map](#cluster-and-rbn-spots-on-the-map).
 
 **It never guesses.** If a lookup gives only a country or state centre, or the location of someone else's home record, Spotator shows why, clears the heading, and nothing turns. You can always type a heading yourself.
 
@@ -130,7 +131,7 @@ Each spot shows the call and frequency (or "(typed)" for a call you looked up), 
 
 ## Menus
 
-- **File:** Look Up a Call… (⌘L; Ctrl+L on Windows and Linux), ARCO Screen…, Settings…, Quit. On a Mac, Settings, Quit and About sit in the Spotator menu as usual.
+- **File:** Look Up a Call… (⌘L; Ctrl+L on Windows and Linux), ARCO Screen…, Spot Sources…, Settings…, Quit. On a Mac, Settings, Quit and About sit in the Spotator menu as usual.
 - **Rotator:** Connect/Disconnect, Turn to the Heading in the Box, Stop (Esc), Turn Automatically on AetherSDR Spot Clicks.
 - **Map:** the five zoom levels (⌘1–⌘5; Ctrl+1–5 on Windows and Linux), Zoom In, Zoom Out, Show Greyline and Theme.
 - **Window** (Mac) and **Help**.
@@ -146,6 +147,27 @@ Azimuthal equidistant, centred on home. Five zoom levels (Local, State, Country,
 - The greyline: the night side shaded, easing through twilight from sunset to 12° below the horizon, with a small sun where it is overhead. Its strength is up to you.
 - Three themes: Dark, Light, and Night, a dim red for dark-adapted eyes.
 
+## Cluster and RBN spots on the map
+
+AetherSDR tells TCI programs only about the spot you click, so for the rest of the band Spotator connects to the spot sources itself. **Spot sources…** (also in the File menu) has the same Cluster and RBN tabs as AetherSDR's SpotHub, with the same defaults:
+
+- **Cluster:** Server (default `dxc.nc7j.com`; the list remembers servers you've used), Port (7300), Callsign, Auto-Connect, Startup Commands (sent after every login), Hide Unverified (GoCluster nodes only), Connect/Disconnect, a console with Send, and the spot colour. DX Spider, AR-Cluster, CC Cluster and GoCluster nodes all work.
+- **RBN:** the same, plus a rate limit. The default is `telnet.reversebeacon.net` port 7000 (CW and RTTY); port 7001 carries FT8. The Reverse Beacon Network asks people to connect through a DX cluster that carries its spots rather than to its own servers, which are meant for cluster nodes; either works here.
+- **SSID:** if AetherSDR is logged in to the same node with your call, some cluster software drops one of the two sessions. Give Spotator an SSID (it logs in as `CALL-2`, say), or use a different node.
+- **Copy from AetherSDR** fills in both tabs from AetherSDR's own SpotHub settings. It only reads them, from a copy, and connects nothing.
+- **Map:** which sources and bands to show, how long spots stay (30 minutes by default), and whether to look them up.
+
+Nothing connects until you enter a callsign and press **Connect**, or turn on Auto-Connect.
+
+Each call goes on the map once, at the best position known for it:
+
+1. **Filled mark:** where a callbook places the station, or a grid square the spot carries (GoCluster's grid column, the DX side of a propagation report such as `EN61<ES>FN31`, or a lone grid in the comment).
+2. **Hollow, dashed mark:** the centre of the call's country, from its prefix ([cty.dat](https://www.country-files.com/)). For a big country that can be a long way off.
+
+While spots are on the map, Spotator looks them up in your callbook for a better position, slowly: one call at a time, at most one every 5 seconds, only calls inside the map's current radius, country-only ones and the newest first. A busy RBN feed sends far more calls than that; most stay where their prefix puts them.
+
+**These marks never turn the rotator.** Click one to look the call up, as if you had typed it with its frequency; only a callbook position gives a heading, and it waits for **Turn**. Hover over a mark to see who spotted it, when, and how its position was found.
+
 ## microHAM ARCO screen (VNC)
 
 **ARCO screen…** shows the ARCO's own display, view-only. The **Operate** switch, off each time the window opens, passes your clicks and keys to the ARCO, and those can turn the rotator. Enable VNC in the ARCO's LAN menu (default port 5900, default password `ARCO`, first 8 characters count). The ARCO allows one viewer at a time, and VNC is unencrypted: use it on your own network.
@@ -154,6 +176,7 @@ Azimuthal equidistant, centred on home. Five zoom levels (Local, State, Country,
 
 - **Stored on your computer:** settings in an INI file (`~/.config/spotator/spotator.ini` on macOS and Linux, `%APPDATA%\spotator\spotator.ini` on Windows); passwords in the system keychain (macOS Keychain, Windows Credential Locker, Secret Service on Linux), never in a file; street map tiles in the system's cache folder. Callbook results stay in memory for at most an hour and are never written to disk.
 - **Sent over the internet:** the callsigns you click or type, with your log-in, to QRZ.com and HamQTH (HTTPS). QRZ's login takes the password as a URL parameter, as QRZ's XML interface specifies; HamQTH's goes in the request body. The street map is on by default: whenever the map shows 120 km or less around home, it fetches tiles from OpenStreetMap's servers, which reveals roughly where home is. Turn it off in Settings → Home and map.
+- **Sent to a DX cluster or RBN,** only once you press Connect or turn on Auto-Connect: your callsign to log in, your startup commands, what you type in the console, and `bye` when disconnecting. The callsigns of spots on the map, when looking them up is on, go to QRZ.com and HamQTH as above. None of this goes to AetherSDR: Spotator still never sends it anything.
 - **Nothing else.** No telemetry, no analytics, no update checks.
 
 ## Development
@@ -169,7 +192,7 @@ uv venv --allow-existing && uv pip install -e '.[dev]'
 
 (On Windows, `.venv\Scripts\` in place of `.venv/bin/`.) The tests run Qt off-screen by themselves.
 
-The tests use no network, no real settings, cache or keychain: callbooks are faked, the rotator is a GS-232A simulator (`tests/sim.py`) on 127.0.0.1, and TCI and VNC are local fake servers. On a Mac, two hotkey tests hold ⌃⌥⇧F19 for a moment. The OpenSSL check in `tests/test_vncauth.py` is skipped if OpenSSL's legacy provider is missing.
+The tests use no network, no real settings, cache or keychain: callbooks are faked, the rotator is a GS-232A simulator (`tests/sim.py`) on 127.0.0.1, and TCI, VNC and the DX cluster are local fake servers. On a Mac, two hotkey tests hold ⌃⌥⇧F19 for a moment. The OpenSSL check in `tests/test_vncauth.py` is skipped if OpenSSL's legacy provider is missing.
 
 The icon, `spotator/data/icon.png`, is drawn by `tools/make_icon.py` (`--icns` also makes a macOS `.icns`). The map data is built by `tools/build_mapdata.py`; see `spotator/data/NOTICE.md`.
 
@@ -177,6 +200,7 @@ The icon, `spotator/data/icon.png`, is drawn by `tools/make_icon.py` (`--icns` a
 
 - QRZ's `geoloc` field on many live records (the rules follow QRZ's XML specification). If a record has none, QRZ results warn rather than turn, and HamQTH is tried next.
 - Windows and Linux beyond the test suite.
+- Logging in to live DX cluster nodes and RBN (the parser follows AetherSDR's, which is in daily use), including what each node does when the same call logs in twice.
 
 Reports welcome.
 
@@ -187,6 +211,8 @@ Spotator is free software under the [GNU General Public License v3.0 or later](L
 - Map outlines: [Natural Earth](https://www.naturalearthdata.com/) (public domain).
 - Street map: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.
 - Callbook data: [QRZ.com](https://www.qrz.com/). Data provided by [HamQTH.com](https://www.hamqth.com/).
+- Country prefixes: `cty.dat` by Jim Reisert AD1C, [country-files.com](https://www.country-files.com/), under its MIT-style licence (see `spotator/data/NOTICE.md`).
+- The DX cluster and RBN client, the spot-line parser, the cty.dat reader and the Spot Sources window are ported from [AetherSDR](https://github.com/aethersdr/AetherSDR), © the AetherSDR contributors, GPL-3.0-or-later. See [NOTICE](NOTICE).
 - Built with [Qt for Python (PySide6)](https://doc.qt.io/qtforpython/), used under the LGPL v3.
 
 Spotator is an independent project, not affiliated with AetherSDR, FlexRadio, microHAM, Yaesu, QRZ.com or HamQTH. microHAM, ARCO and Yaesu are trademarks of their owners.

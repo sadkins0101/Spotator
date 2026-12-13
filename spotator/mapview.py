@@ -10,16 +10,21 @@ projections differ by well under 1%. Beyond that, Natural Earth outlines.
 Over the map, optionally: the greyline (night shaded, easing through twilight),
 the antenna's beam width as a wedge along the rotator's heading, and spots
 that fade to ghosts as they age, the newest and the selected one kept solid.
+Under those spots, smaller marks for the DX cluster and RBN feeds (spotfeed.py):
+filled where a callbook or grid places them, hollow and dashed where only the
+callsign's country does.
 """
 
 from __future__ import annotations
 
+import html
 import math
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -37,11 +42,14 @@ from PySide6.QtGui import (
     QResizeEvent,
     QWheelEvent,
 )
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QToolTip, QWidget
 
 from . import geo, mapdata, sun, themes
 from .settings import KM_PER_MILE, LEVEL_NAMES, TILES_MAX_KM
 from .tiles import ATTRIBUTION, MAX_ZOOM, TILE_PX, TileCache, lonlat_to_tile
+
+if TYPE_CHECKING:
+    from .spotfeed import ClusterMark
 
 # A jump this long between neighbouring points is the map tearing at the far
 # side of the Earth, not a real line.
@@ -59,6 +67,8 @@ TILES_MAX_LAT = 85.0
 """No street tiles for a home nearer a pole than this: OSM's map ends at about 85°."""
 MAX_TILES_PER_PAINT = 400
 """A safety limit: a normal Local view needs a few dozen tiles."""
+MAX_CLUSTER_LABELS = 120
+"""Calls written beside cluster marks, newest first, where they don't overlap."""
 
 
 @dataclass(frozen=True)
@@ -110,6 +120,7 @@ def level_for(radius_km: float, levels_km: list[float]) -> int:
 class MapView(QWidget):
     headingPicked = Signal(int)
     spotPicked = Signal(str)
+    clusterSpotPicked = Signal(str, int)  # call, frequency in Hz
     radiusChanged = Signal(float)  # km
 
     def __init__(self, tiles: TileCache | None = None, parent: QWidget | None = None) -> None:
@@ -130,6 +141,7 @@ class MapView(QWidget):
         self._heading: int | None = None
         self._target: int | None = None
         self._spots: list[SpotMark] = []
+        self._cluster: list[ClusterMark] = []
         self._selected: str | None = None
         self._long_path = False
         self._cache: QPixmap | None = None
@@ -220,6 +232,12 @@ class MapView(QWidget):
         self._update_tick()
         self.update()
 
+    def set_cluster_spots(self, marks: list[ClusterMark]) -> None:
+        """The DX cluster and RBN spots, oldest first (SpotFeed.marks())."""
+        self._cluster = list(marks)
+        self._update_tick()
+        self.update()
+
     def set_theme(self, theme: themes.MapTheme) -> None:
         if theme == self._theme:
             return
@@ -262,8 +280,15 @@ class MapView(QWidget):
         t = min(1.0, max(0.0, self._now() - spot.when) / self._fade_s)
         return 1.0 - t * (1.0 - GHOST_ALPHA)
 
+    def cluster_alpha(self, mark: ClusterMark) -> float:
+        """Cluster marks fade by age alone, over the same time as the spots."""
+        if self._fade_s <= 0:
+            return 1.0
+        t = min(1.0, max(0.0, self._now() - mark.when) / self._fade_s)
+        return 1.0 - t * (1.0 - GHOST_ALPHA)
+
     def _update_tick(self) -> None:
-        if self._greyline_on or (self._fade_s > 0 and len(self._spots) > 1):
+        if self._greyline_on or (self._fade_s > 0 and (len(self._spots) > 1 or self._cluster)):
             if not self._tick.isActive():
                 self._tick.start()
         else:
@@ -357,6 +382,7 @@ class MapView(QWidget):
         self._paint_beam(p, centre, r_px)
         self._paint_rings(p, centre, r_px, scale)
         self._paint_lines(p, centre, r_px, scale)
+        self._paint_cluster(p, centre, r_px, scale)
         self._paint_spots(p, centre, r_px, scale)
         p.restore()
         self._paint_compass(p, centre, r_px)
@@ -620,6 +646,85 @@ class MapView(QWidget):
             p.drawLine(centre, pt)
             self._paint_spot(p, centre, r_px, scale, selected, color)
 
+    def _cluster_inside(self, centre: QPointF, r_px: float, scale: float) -> list[tuple[ClusterMark, QPointF]]:
+        """The cluster marks inside the disc, oldest first, with their screen points.
+        A call in the spot history is drawn by _paint_spots instead."""
+        mine = {s.call for s in self._spots}
+        out = []
+        for mark in self._cluster:
+            if mark.call in mine:
+                continue
+            x, y = self._xy(mark.lat, mark.lon)
+            if math.hypot(x, y) * scale > r_px - 2:
+                continue
+            out.append((mark, self._to_screen(centre, scale, x, y)))
+        return out
+
+    def _paint_cluster(self, p: QPainter, centre: QPointF, r_px: float, scale: float) -> None:
+        if not self._cluster:
+            return
+        shown = self._cluster_inside(centre, r_px, scale)
+        for mark, pt in shown:
+            color = QColor(mark.color)
+            color.setAlphaF(self.cluster_alpha(mark))
+            if mark.approx:
+                p.setPen(_pen(color, 1.2, Qt.PenStyle.DashLine))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(pt, 5.0, 5.0)
+            else:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(color)
+                p.drawEllipse(pt, 3.0, 3.0)
+        font = QFont(self.font())
+        font.setPointSizeF(max(8.0, font.pointSizeF() - 2))
+        p.setFont(font)
+        fm = QFontMetricsF(font)
+        taken: list[QRectF] = []
+        labelled = 0
+        for mark, pt in reversed(shown):  # newest first
+            if labelled >= MAX_CLUSTER_LABELS:
+                break
+            w, h = fm.horizontalAdvance(mark.call), fm.height()
+            box = QRectF(pt.x() + 6, pt.y() - h / 2, w, h)
+            if any(box.intersects(t) for t in taken):
+                continue
+            taken.append(box.adjusted(-2, -1, 2, 1))
+            labelled += 1
+            alpha = self.cluster_alpha(mark)
+            halo = self._theme.color("bg")
+            halo.setAlphaF(0.8 * alpha)
+            p.setPen(halo)  # a thin outline, so a call reads over coastlines and other calls
+            for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                p.drawText(box.translated(dx, dy), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                           mark.call)
+            color = QColor(mark.color)
+            color.setAlphaF(alpha)
+            p.setPen(color)
+            p.drawText(box, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, mark.call)
+
+    def cluster_at(self, pos: QPointF) -> ClusterMark | None:
+        """The newest cluster mark within PICK_RADIUS_PX of a point on the widget."""
+        if self._home is None or not self._cluster:
+            return None
+        centre, r_px, scale = self._geometry()
+        for mark, pt in reversed(self._cluster_inside(centre, r_px, scale)):
+            if math.hypot(pt.x() - pos.x(), pt.y() - pos.y()) <= PICK_RADIUS_PX:
+                return mark
+        return None
+
+    def event(self, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.ToolTip:
+            mark = self.cluster_at(QPointF(event.pos()))
+            if mark is None:
+                QToolTip.hideText()
+                event.ignore()
+            else:
+                # Escaped: the comment comes from the cluster, and Qt would take "<b>…" as rich text.
+                tip = html.escape(cluster_tip(mark, self._now())).replace("\n", "<br>")
+                QToolTip.showText(event.globalPos(), f"<qt>{tip}</qt>", self)
+            return True
+        return super().event(event)
+
     def _faded(self, name: str, alpha: float) -> QColor:
         color = self._theme.color(name)
         color.setAlphaF(alpha)
@@ -690,6 +795,12 @@ class MapView(QWidget):
         home = self._home[2] if self._home else ""
         p.drawText(QPointF(8, 16), f"{level} · radius {self._radius_km / unit_km:,.0f} {self._units}")
         p.drawText(QPointF(8, 32), f"Home {home}")
+        if self._cluster:
+            approx = sum(1 for m in self._cluster if m.approx)
+            text = f"{len(self._cluster)} cluster/RBN spots"
+            if approx:
+                text += f" · {approx} hollow: placed by country only"
+            p.drawText(QPointF(8, self.height() - 8), text)
         if tiles:
             fm = QFontMetricsF(font)
             w = fm.horizontalAdvance(ATTRIBUTION)
@@ -709,6 +820,10 @@ class MapView(QWidget):
             if math.hypot(pt.x() - pos.x(), pt.y() - pos.y()) <= PICK_RADIUS_PX:
                 self.spotPicked.emit(spot.call)
                 return
+        mark = self.cluster_at(pos)
+        if mark is not None:
+            self.clusterSpotPicked.emit(mark.call, round(mark.freq_khz * 1000))
+            return
         if math.hypot(dx, dy) < 4:
             return
         self.headingPicked.emit(round(geo.bearing_of_xy(dx, dy)) % 360)
@@ -724,3 +839,17 @@ class MapView(QWidget):
     def resizeEvent(self, event: QResizeEvent) -> None:
         self._cache_key = None
         super().resizeEvent(event)
+
+
+def cluster_tip(mark: ClusterMark, now: float) -> str:
+    """A cluster mark's tooltip: what was heard, by whom, and how sure its position is."""
+    minutes = max(0, round((now - mark.when) / 60))
+    age = "just now" if minutes == 0 else f"{minutes} min ago"
+    lines = [f"{mark.call}  ·  {mark.freq_khz:,.1f} kHz ({mark.band})  ·  {mark.source}, {age}"]
+    heard = f"de {mark.spotter}" + (f": {mark.comment}" if mark.comment else "")
+    lines.append(heard)
+    lines.append(f"Position: {mark.basis}")
+    if mark.approx:
+        lines.append("Placed by its country only: it may be far from here.")
+    lines.append("Click to look it up; only a callbook position gives a heading.")
+    return "\n".join(lines)

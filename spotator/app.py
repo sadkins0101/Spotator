@@ -54,6 +54,7 @@ from .callbook import Callbook, Credentials, LookupResult, LookupRunner, is_call
 from .hotkey import IS_MAC, HotkeyError, TurnHotkey, mac_combo
 from .mapview import MapView, SpotMark
 from .settings import KM_PER_MILE, LEVEL_NAMES, AppSettings
+from .spotfeed import SpotFeed
 from .tci import SpotClick, TciListener
 from .tiles import TileCache
 
@@ -499,10 +500,13 @@ class MainWindow(QMainWindow):
         self.tiles = TileCache(self)
         self.map = MapView(self.tiles)
         self.hotkey = TurnHotkey(self)
+        self.feed = SpotFeed(self.runner, self._map_view, self)
+        self._sources = None
 
         self._build_ui()
         self._wire()
         self._apply_settings(first=True)
+        self.feed.start()
         geometry = settings.store().value("window/geometry")
         if isinstance(geometry, QByteArray):
             self.restoreGeometry(geometry)
@@ -655,12 +659,18 @@ class MainWindow(QMainWindow):
         self.tci_status.setWordWrap(True)
         self.tci_status.setTextFormat(Qt.TextFormat.PlainText)
         pinned.addWidget(self.tci_status)
+        self.feed_status = AutoHideLabel("")
+        self.feed_status.setWordWrap(True)
+        pinned.addWidget(self.feed_status)
         row = QHBoxLayout()
         self.vnc_button = QPushButton("ARCO screen…")
         self.vnc_button.setToolTip("Show the rotator controller's own screen over VNC")
+        self.sources_button = QPushButton("Spot sources…")
+        self.sources_button.setToolTip("DX cluster and RBN spots for the map")
         self.settings_button = QPushButton("Settings…")
         row.addWidget(self.vnc_button)
         row.addStretch(1)
+        row.addWidget(self.sources_button)
         row.addWidget(self.settings_button)
         pinned.addLayout(row)
 
@@ -706,6 +716,7 @@ class MainWindow(QMainWindow):
         file_menu = bar.addMenu("File")
         self._action(file_menu, "Look Up a Call…", self._focus_lookup, "Ctrl+L")
         self.screen_action = self._action(file_menu, "ARCO Screen…", self._open_vnc)
+        self._action(file_menu, "Spot Sources…", self._open_sources)
         if not IS_MAC:  # on a Mac these two move to the app menu and would leave bare lines
             file_menu.addSeparator()
         self._action(file_menu, "Settings…", self._open_settings,
@@ -775,7 +786,10 @@ class MainWindow(QMainWindow):
             "<p>Rotators: any controller that speaks Yaesu GS-232A over the network; set up for "
             "the microHAM ARCO.</p>"
             "<p>Map outlines: Natural Earth (public domain). Street map © OpenStreetMap "
-            "contributors. Callbook data from QRZ.com. Data provided by HamQTH.com.</p>"
+            "contributors. Callbook data from QRZ.com. Data provided by HamQTH.com. Country "
+            "prefixes: cty.dat by AD1C, country-files.com (MIT licence).</p>"
+            "<p>The DX cluster and RBN client is ported from AetherSDR (GPL-3.0-or-later), "
+            "© the AetherSDR contributors.</p>"
             "<p>Built with Qt for Python (PySide6), used under the LGPL v3.</p>"
             f'<p>Copyright © 2026 the Spotator contributors. <a href="{REPO_URL}">{REPO_URL}</a></p>'
             "<p>Spotator is free software under the GNU General Public License, version 3 or "
@@ -805,6 +819,10 @@ class MainWindow(QMainWindow):
         self.hotkey.activated.connect(self._on_hotkey)
         self.map.headingPicked.connect(self._on_map_heading)
         self.map.spotPicked.connect(self._select)
+        self.map.clusterSpotPicked.connect(lambda call, hz: self._add_spot(call, hz))
+        self.feed.marksChanged.connect(self.map.set_cluster_spots)
+        self.feed.statusChanged.connect(self.feed_status.setText)
+        self.sources_button.clicked.connect(self._open_sources)
         self.map.radiusChanged.connect(self._on_radius)
         self.level_buttons.idClicked.connect(self.map.set_level)
         self.radius.valueChanged.connect(lambda v: self.map.set_radius_km(self.cfg.from_unit(v)))
@@ -891,6 +909,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Keychain", "\n".join(problems))
         self.cfg = new
         self._apply_settings(old=old)
+        self.feed.forget_lookups()  # a new callbook may find calls the old one didn't
 
     def _apply_look(self) -> None:
         """Theme, greyline, beam width and spot fading, from the settings."""
@@ -1272,6 +1291,20 @@ class MainWindow(QMainWindow):
                 b.setChecked(False)
             self.level_buttons.setExclusive(True)
 
+    def _map_view(self) -> tuple[tuple[float, float] | None, float]:
+        home = self.map.home()
+        return (home[:2] if home else None), self.map.radius_km()
+
+    # ── spot sources ──
+    def _open_sources(self) -> None:
+        from .spotsources import SpotSourcesWindow
+
+        if self._sources is None:
+            self._sources = SpotSourcesWindow(self.feed, self)
+        self._sources.show()
+        self._sources.raise_()
+        self._sources.activateWindow()
+
     # ── VNC ──
     def _open_vnc(self) -> None:
         password = settings.get_password("vnc")
@@ -1309,6 +1342,9 @@ class MainWindow(QMainWindow):
         self.hotkey.clear()
         if self._vnc is not None:
             self._vnc.close()
+        if self._sources is not None:
+            self._sources.close()
+        self.feed.shutdown()
         self.tci.stop()
         self.runner.shutdown()
         self.rotator.disconnect_from()

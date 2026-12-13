@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Turn a GS-232A rotator (such as the microHAM ARCO) to a spot clicked in AetherSDR: TCI spot click, QRZ/HamQTH lookup, great-circle map"
 readme = "README.md"
 license = "GPL-3.0-or-later"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.11"
 dependencies = [
     "PySide6-Essentials>=6.7",
@@ -30,7 +30,7 @@ spotator = "spotator.app:main"
 packages = ["spotator"]
 
 [tool.setuptools.package-data]
-spotator = ["data/*.json.gz", "data/NOTICE.md", "data/icon.png"]
+spotator = ["data/*.json.gz", "data/NOTICE.md", "data/icon.png", "data/cty.dat"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
