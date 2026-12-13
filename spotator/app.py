@@ -962,7 +962,7 @@ class MainWindow(QMainWindow):
         self.auto_turn.toggled.connect(self._on_auto_turn_toggled)
         self.hotkey.activated.connect(self._on_hotkey)
         self.map.headingPicked.connect(self._on_map_heading)
-        self.map.spotPicked.connect(self._select)
+        self.map.spotPicked.connect(self._on_map_spot)
         # A cluster or RBN mark clicked on the map is a spot click, as in AetherSDR.
         self.map.clusterSpotPicked.connect(lambda call, hz: self._add_spot(call, hz, clicked=True))
         self.feed.marksChanged.connect(self.map.set_cluster_spots)
@@ -1168,8 +1168,15 @@ class MainWindow(QMainWindow):
     def _on_auto_turn_toggled(self, on: bool) -> None:
         self.cfg.auto_turn = on
         settings.save(self.cfg)
-        self._note("Spots clicked in AetherSDR now turn the rotator as soon as they resolve."
-                   if on else "Spots clicked in AetherSDR wait for Turn.")
+        self._note("Spots clicked in AetherSDR or on the map now turn the rotator as soon as they resolve."
+                   if on else "Spots clicked in AetherSDR or on the map wait for Turn.")
+
+    def _on_map_spot(self, call: str) -> None:
+        """A spot already looked up, clicked on the map: a spot click like any other, so with
+        auto-turn on it turns. Its saved answer makes the lookup instant, with no network."""
+        entry = self._entries.get(call)
+        if entry is not None:
+            self._add_spot(call, entry.freq_hz, clicked=True)
 
     def _box_heading(self) -> int | None:
         text = self.heading_box.text().strip()

@@ -7,6 +7,8 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QMouseEvent
 from conftest import wait_until
 from test_app import fake_qrz, moves, rotator_window, window_factory  # noqa: F401 (fixtures)
 from test_cluster import FakeNode
@@ -62,6 +64,34 @@ def test_a_cluster_mark_clicked_waits_for_turn_when_auto_is_off(rotator_window):
     assert not moves(sim)
     w.turn_button.click()
     assert wait_until(lambda: "M052" in sim.commands(), 3000)
+
+
+def map_click(w, call):
+    """A real mouse press on a looked-up spot's mark on the map."""
+    centre, r_px, scale = w.map._geometry()
+    spot = next(s for s in w.map._spots if s.call == call)
+    pt, inside = w.map._spot_point(centre, r_px, scale, spot)
+    assert inside
+    w.map.mousePressEvent(QMouseEvent(QMouseEvent.Type.MouseButtonPress, pt, w.map.mapToGlobal(pt),
+                                      Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+                                      Qt.KeyboardModifier.NoModifier))
+
+
+def test_a_looked_up_spot_clicked_on_the_map_turns_with_auto_on(rotator_window):  # noqa: F811
+    w, sim = rotator_window(auto_turn=False)
+    w.map.set_level(4)  # World
+    w._on_spot_click(SpotClick("G0CALL", 14_074_000))
+    w._on_spot_click(SpotClick("JA1CALL", 21_074_000))
+    assert wait_until(lambda: {s.call for s in w.map._spots} == {"G0CALL", "JA1CALL"})
+    map_click(w, "G0CALL")  # auto off: selected, waits for Turn
+    assert wait_until(lambda: w._selected == "G0CALL" and w.heading_box.text() == "52")
+    wait_until(lambda: False, 300)
+    assert not moves(sim)
+    w.auto_turn.setChecked(True)
+    map_click(w, "G0CALL")
+    assert wait_until(lambda: "M052" in sim.commands(), 3000)
+    assert w.turn_note.text() == "Turned automatically to 052° for G0CALL, short path."
+    assert w.recent_row(0)[1] == "G0CALL"  # back to the top, as an AetherSDR click puts it
 
 
 def test_a_clicked_lookup_is_saved_reused_by_the_map_and_cleared_in_settings(window_factory):  # noqa: F811

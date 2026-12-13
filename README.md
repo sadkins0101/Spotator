@@ -107,7 +107,7 @@ Every way of turning goes to the heading in the **Turn to** box:
 
 - **Turn**, or Return in the box.
 - **The Turn hotkey.** On a Mac it works from any app, AetherSDR included, using the system's hotkey registration (no Accessibility permission needed). On Windows and Linux it works while Spotator's window is in front, for now.
-- **Turn automatically on spot clicks** (off by default): spots clicked in AetherSDR, and cluster and RBN marks clicked on the map. Only the latest click turns, along the short path. Typed lookups always wait for Turn, and a spot with no trustworthy heading never turns.
+- **Turn automatically on spot clicks** (off by default): spots clicked in AetherSDR, and spots and cluster and RBN marks clicked on the map. Only the latest click turns, along the short path. Typed lookups always wait for Turn, and a spot with no trustworthy heading never turns.
 - **Double-click a row** in *Last 10 spots* to turn back to it.
 
 If nothing can be turned (empty box, rotator not connected), Spotator says why, and beeps too when the turn came from the hotkey, auto-turn or the history, since you may be looking elsewhere. **Stop** (or Esc) stops the rotator whoever started the turn.
@@ -195,7 +195,7 @@ While spots are on the map, Spotator looks them up in your callbook for a better
 
 **Spot sources → Map** shows how many lookups went out in the last hour and day, and how many answers are saved. **Settings → Spots and callbooks → Clear Saved Lookups** forgets them all. A busy RBN feed sends far more calls than this pace allows; most stay where their prefix puts them until they're saved.
 
-**Click a mark** to treat it like a spot clicked in AetherSDR: Spotator looks the call up in QRZ or HamQTH, shows it under Spot with its heading, and adds it to the history. Press **Turn**, or with *Turn automatically on spot clicks* on, it turns by itself. The heading always comes from the lookup, never from where the mark sits: a mark placed by its country, or a call the callbook can't place precisely, gives no heading and never turns. Hover over a mark to see who spotted it, when, and how its position was found.
+**Click a mark** to treat it like a spot clicked in AetherSDR: Spotator looks the call up in QRZ or HamQTH, shows it under Spot with its heading, and adds it to the history. Press **Turn**, or with *Turn automatically on spot clicks* on, it turns by itself. Clicking a spot that's already been looked up works the same way, from its saved answer. The heading always comes from the lookup, never from where the mark sits: a mark placed by its country, or a call the callbook can't place precisely, gives no heading and never turns. Hover over a mark to see who spotted it, when, and how its position was found.
 
 ## microHAM ARCO screen (VNC)
 
