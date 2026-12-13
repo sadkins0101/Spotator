@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import html
 import math
+import time
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QKeyEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -46,6 +48,17 @@ DEEP_TIP = ("For a signal that comes and goes, such as CW or a contest station l
 
 
 NO_METER = "No S-meter readings yet"
+HISTORY_KEY = "sweep/history"
+"""Finished sweeps around a spot's reported heading, for the offset (sweep.Record, as JSON)."""
+NOTE_STYLE = "QLabel { color: #9aa4b2; }"
+
+
+def load_history() -> list[sweep.Record]:
+    return sweep.records_from_json(settings.store().value(HISTORY_KEY, ""))
+
+
+def save_history(records: list[sweep.Record]) -> None:
+    settings.store().setValue(HISTORY_KEY, sweep.records_to_json(records))
 
 
 def _point(cx: float, cy: float, heading: float, r: float) -> QPointF:
@@ -218,6 +231,9 @@ AROUND_REPORTED, AROUND_ANTENNA = "reported", "antenna"
 
 
 class SweepWindow(QDialog):
+    offsetChosen = Signal(int)
+    """The user took the suggested turn offset ("Use …° in Spotator")."""
+
     REFRESH_MS = 250
 
     def __init__(self, sweeper: Sweeper, link: RotatorLink, parent: QWidget | None = None,
@@ -228,6 +244,8 @@ class SweepWindow(QDialog):
         self.setModal(False)
         self.sweeper, self.link = sweeper, link
         self._reported = reported or (lambda: None)
+        self.advice: sweep.OffsetAdvice | None = None
+        """What the sweeps so far say about the turn offset, as last shown."""
         self._picked = False
         store = settings.store()
 
@@ -280,7 +298,7 @@ class SweepWindow(QDialog):
         self.on_click_box.setChecked(_flag(store.value("sweep/on_click", False)))
         layout.addWidget(self.on_click_box)
         self.on_click_note = WrappedLabel("")
-        self.on_click_note.setStyleSheet("QLabel { color: #9aa4b2; }")
+        self.on_click_note.setStyleSheet(NOTE_STYLE)
         layout.addWidget(self.on_click_note)
         self.preview = WrappedLabel("")
         layout.addWidget(self.preview)
@@ -288,11 +306,23 @@ class SweepWindow(QDialog):
         self.plot = PolarPlot()
         layout.addWidget(self.plot, 1)
 
+        self.summary = WrappedLabel()
+        """A finished sweep's result: the change in dB from where it started."""
+        self.summary.setTextFormat(Qt.TextFormat.RichText)
+        self.summary.hide()
+        layout.addWidget(self.summary)
         self.status = WrappedLabel()
         layout.addWidget(self.status)
-        hint = WrappedLabel(HINT)
-        hint.setStyleSheet("QLabel { color: #9aa4b2; }")
-        layout.addWidget(hint)
+        self.history_note = WrappedLabel()
+        """Best against reported over the sweeps so far, and the offset that suggests."""
+        self.history_note.setTextFormat(Qt.TextFormat.RichText)
+        self.history_note.setStyleSheet(NOTE_STYLE)
+        self.history_note.linkActivated.connect(self._on_link)
+        self.history_note.hide()
+        layout.addWidget(self.history_note)
+        self.hint = WrappedLabel(HINT)
+        self.hint.setStyleSheet(NOTE_STYLE)
+        layout.addWidget(self.hint)
 
         row = QHBoxLayout()
         self.start_button = QPushButton("Start Sweep")
@@ -319,6 +349,8 @@ class SweepWindow(QDialog):
         self.deep_box.toggled.connect(self._remember)
         sweeper.statusChanged.connect(self.status.setText)
         sweeper.runningChanged.connect(lambda _on: self._refresh())
+        sweeper.runningChanged.connect(lambda on: self._show_result() if on else None)
+        sweeper.finished.connect(self._on_finished)
         link.headingChanged.connect(self.plot.set_heading)
         link.connectedChanged.connect(lambda _on: self._refresh())
         self._timer = QTimer(self)
@@ -340,11 +372,12 @@ class SweepWindow(QDialog):
         ref, name = (reported[0], reported[1] or "") if reported is not None else (None, "")
         candidates = self.sweeper.candidates(heading)
         if self.circle_radio.isChecked():
-            return sweep.plan_full_circle(heading, candidates=candidates, reference=ref, reference_name=name)
+            return sweep.plan_full_circle(heading, candidates=candidates, reference=ref, reference_name=name,
+                                          stop=self.sweeper.stop)
         around_reported = ref is not None and self._around() == AROUND_REPORTED
         return sweep.plan_sector(heading, self.width_spin.value(), centre=ref if around_reported else None,
                                  candidates=candidates, reference=ref, reference_name=name,
-                                 turn_first=around_reported, deep=self.deep)
+                                 turn_first=around_reported, deep=self.deep, stop=self.sweeper.stop)
 
     @property
     def sweeps_clicks(self) -> bool:
@@ -368,7 +401,7 @@ class SweepWindow(QDialog):
         assert trx is not None and antenna is not None
         plan = sweep.plan_sector(antenna, self.width_spin.value(), centre=heading,
                                  candidates=self.sweeper.candidates(antenna), reference=heading,
-                                 reference_name=name, turn_first=True, deep=self.deep)
+                                 reference_name=name, turn_first=True, deep=self.deep, stop=self.sweeper.stop)
         self.sweeper.take_over(f"a newer spot click, {name or f'{heading:03d}°'}, takes over")
         self.sweeper.start(plan, trx)
         self._refresh()
@@ -413,6 +446,67 @@ class SweepWindow(QDialog):
 
     def set_theme(self, theme: themes.MapTheme) -> None:
         self.plot.set_theme(theme)
+
+    # ── the result ──
+    def _on_finished(self, _text: str) -> None:
+        self._record()
+        self._show_result()
+
+    def _record(self) -> None:
+        """A finished sweep around a spot's reported heading goes into the history for the offset,
+        when its best heading is inside the sector."""
+        plan, res = self.sweeper.plan, self.sweeper.result
+        if (self.sweeper.change is None or plan is None or res is None or res.best is None or res.at_edge
+                or plan.reference is None or not plan.reference_name):
+            return
+        c = sweep.change_from(res, plan.reference, self.sweeper.reference_dbm if plan.turns_first else None,
+                              gate_db=plan.gate_db)
+        if c is None:
+            return
+        records = load_history()
+        records.append(sweep.Record(time.time(), plan.reference_name, plan.reference % 360, res.best,
+                                    c.gain_db, plan.deep, self.link.offset))
+        save_history(records)
+
+    def _show_result(self) -> None:
+        """The change from the starting heading, big, with the offset so far below; the hint otherwise."""
+        c, plan = self.sweeper.change, self.sweeper.plan
+        if c is None or plan is None or self.sweeper.running:
+            for label in (self.summary, self.history_note):
+                label.hide()
+            self.hint.show()
+            return
+        if plan.turns_first:
+            what = " (reported" + (f" for {plan.reference_name}" if plan.reference_name else "") + ")"
+        else:
+            what = " (the antenna's)"
+        headline, detail = sweep.describe_change(c, what)
+        size = self.font().pointSizeF() * 1.5
+        self.summary.setText(f'<span style="font-size:{size:.0f}pt; font-weight:700">{html.escape(headline, quote=False)}'
+                             f"</span><br>{html.escape(detail, quote=False)}")
+        self.summary.show()
+        self._show_history()
+        self.hint.hide()
+
+    def _show_history(self) -> None:
+        self.advice = sweep.offset_advice(load_history(), self.link.offset)
+        if self.advice is None:
+            self.history_note.hide()
+            return
+        links = []
+        if self.advice.suggest is not None:
+            links.append(f'<a href="use">Use {self.advice.suggest:+d}° in Spotator</a>')
+        links.append('<a href="forget">Forget these sweeps</a>')
+        self.history_note.setText(f"{html.escape(self.advice.text, quote=False)} " + " · ".join(links))
+        self.history_note.setToolTip(self.advice.detail)
+        self.history_note.show()
+
+    def _on_link(self, link: str) -> None:
+        if link == "use" and self.advice is not None and self.advice.suggest is not None:
+            self.offsetChosen.emit(self.advice.suggest)
+        elif link == "forget":
+            save_history([])
+        self._show_history()
 
     # ── state ──
     def _on_slice_picked(self, _index: int) -> None:

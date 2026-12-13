@@ -14,6 +14,7 @@ from sweep_rig import ARCO, ScaledClock
 from test_app import RECORDS, record, window_factory  # noqa: F401 (fixture)
 
 from spotator import geo, settings, sweep
+from spotator.sweepview import load_history, save_history
 from spotator.tci import SpotClick
 
 SCALE = 14
@@ -108,6 +109,20 @@ def test_a_clicked_spot_is_turned_to_then_swept_around(sweeping):
     assert "S" not in sim.commands()
     assert w.rotator.heading == 230  # it stays where the sweep ended; Turn to Best is the user's
     assert w._sweep_window.best_button.isEnabled()
+    # The result, big: the change from where it started, the reported heading.
+    window = w._sweep_window
+    c = w.sweeper.change
+    assert c.start == REPORTED and c.best == res.best and 2 <= c.gain_db <= 6, c
+    assert window.summary.isVisibleTo(window) and not window.hint.isVisibleTo(window)
+    assert f"{c.gain_db:+.1f} dB at {res.best:03d}°" in window.summary.text()
+    assert "Against -7" in window.summary.text() and "at the starting heading 275° (reported for W6CALL)" \
+        in window.summary.text()
+    assert w.turn_note.text().startswith(f"Beam sweep for W6CALL: {c.gain_db:+.1f} dB at {res.best:03d}°, "
+                                         f"{REPORTED - res.best}° anticlockwise of 275° where it started.")
+    # Kept for the turn offset.
+    [kept] = load_history()
+    assert (kept.call, kept.reported, kept.best, kept.turn_offset) == ("W6CALL", 275, res.best, 0)
+    assert window.history_note.isVisibleTo(window) and "over 1 sweep so far" in window.history_note.text()
 
 
 def test_already_pointed_there_skips_the_turn(sweeping):
@@ -169,3 +184,38 @@ def test_a_deep_sweep_widens_from_the_reported_heading_and_isnt_fooled_by_gaps(s
     assert sweep.circular_distance(res.best, TRUE_BEST) <= 4, res.best
     assert res.peak_dbm == pytest.approx(-70, abs=1.5)  # the signal's level, not dragged down by the gaps
     assert "S" not in sim.commands()
+
+
+def test_the_suggested_turn_offset_is_used_on_every_turn_and_the_sweep_then_agrees(sweeping):
+    """Five sweeps from all round found the rotator best 17° anticlockwise of the reported heading. Taking
+    the suggestion, a turn to 275° sends the rotator to 258°, and a sweep there finds 275° best."""
+    w, sim = sweeping(azimuth=210, mech_start=210)
+    save_history([sweep.Record(1.0, call, reported, (reported - 17) % 360, 3.0, False)
+                  for call, reported in (("A1", 275), ("B1", 40), ("C1", 120), ("D1", 200), ("E1", 330))])
+    w._open_sweep()
+    window = w._sweep_window
+    window._show_history()
+    assert window.advice.suggest == -17 and 'href="use">Use -17° in Spotator' in window.history_note.text()
+    window._on_link("use")
+    assert w.cfg.turn_offset == -17 and settings.load().turn_offset == -17 and w.rotator.offset == -17
+    assert w.heading_label.text() == "227°"  # where the beam points: the rotator's 210° plus 17°
+    assert w.offset_label.text() == "Turn offset -17°: the rotator itself reads 210°."
+    assert w.turn_note.text().startswith("Turn offset set to -17°")
+    assert window.advice.suggest is None and "Use " not in window.history_note.text()
+
+    w._on_spot_click(SpotClick("W6CALL", 14_025_000))
+    assert wait_until(lambda: w.sweeper.running, 3000), w.turn_note.text()
+    assert wait_until(lambda: not w.sweeper.running, int(200 / SCALE * 1000)), w.statuses
+    assert turns(sim) == ["M258", "M213", "M303", "M213"]  # 275°, 230°, 320°, 230°, less 17°
+    res = w.sweeper.result
+    assert sweep.circular_distance(res.best, REPORTED) <= 3, res.best
+    assert w.sweeper.change.as_good or w.sweeper.change.same
+    assert load_history()[-1].turn_offset == -17
+    assert window.history_note.text().startswith("Turn offset: over 6 sweeps")
+    assert "Spotator's -17° matches it." in window.history_note.text()
+
+    w.auto_turn.setChecked(True)
+    window.on_click_box.setChecked(False)
+    w._on_spot_click(SpotClick("G0CALL", 14_074_000))  # heading 052°: the rotator goes to 035°
+    assert wait_until(lambda: "M035" in sim.commands(), 3000)
+    assert "(the rotator to 035°, with the -17° turn offset)" in w.turn_note.text()

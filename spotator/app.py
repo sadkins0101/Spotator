@@ -522,6 +522,16 @@ class SettingsDialog(QDialog):
             "\"Turn automatically on spot clicks\" is in the main window and the Rotator menu. With "
             "it on, each spot clicked in AetherSDR or on the map that resolves to a heading turns the "
             "rotator at once, the short way; a spot with no heading never turns."))
+        self.turn_offset = QSpinBox()
+        self.turn_offset.setRange(-180, 180)
+        self.turn_offset.setSuffix("°")
+        self.turn_offset.setValue(current.turn_offset)
+        form.addRow("Turn offset:", self._fixed(self.turn_offset, 90))
+        form.addRow(self._note(
+            "Added to every turn Spotator sends, and taken off the heading it reads, so the beam points "
+            "where the Turn box says when the rotator's heading and the beam's don't match. The beam "
+            "sweeps suggest one once enough of them agree. 0 for none. The controller's own settings are "
+            "never changed."))
         return page
 
     def _spots_page(self, current: AppSettings) -> QWidget:
@@ -664,6 +674,7 @@ class SettingsDialog(QDialog):
             beam_deg=self._custom_beam,
             lookup_days=self.keep_days.value(),
             map_tunes=self._current.map_tunes,
+            turn_offset=self.turn_offset.value(),
         )
 
     def feed_colors(self) -> dict[str, str]:
@@ -760,6 +771,10 @@ class MainWindow(QMainWindow):
         self.connect_button = QPushButton("Connect")
         row.addWidget(self.connect_button)
         v.addLayout(row)
+        self.offset_label = AutoHideLabel("")
+        """The turn offset in use, and the rotator's own heading, when there's one."""
+        self.offset_label.setStyleSheet(NOTE_STYLE)
+        v.addWidget(self.offset_label)
         self.rotator_status = QLabel("Not connected")
         self.rotator_status.setWordWrap(True)
         self.rotator_status.setTextFormat(Qt.TextFormat.PlainText)
@@ -1036,6 +1051,7 @@ class MainWindow(QMainWindow):
         self.tci.meterRead.connect(self.sweeper.meter)
         self.tci.activeSlice.connect(self.sweeper.active_slice)
         self.tci.activeSlice.connect(self._on_active_slice)
+        self.sweeper.finished.connect(self._on_sweep_finished)
         self.sweep_button.clicked.connect(lambda: self._open_sweep())
         self.tci.statusChanged.connect(lambda t: self.tci_status.setText(f"TCI: {t}"))
         self.rotator.headingChanged.connect(self._on_heading)
@@ -1090,6 +1106,8 @@ class MainWindow(QMainWindow):
     def _apply_settings(self, first: bool = False, old: AppSettings | None = None) -> None:
         c = self.cfg
         self.lookup_cache.set_keep_days(c.lookup_days)
+        self.rotator.set_offset(c.turn_offset)
+        self._show_offset()
         try:
             lat, lon, label = geo.parse_location(c.home)
             self.map.set_home(lat, lon, label)
@@ -1232,6 +1250,24 @@ class MainWindow(QMainWindow):
     def _on_heading(self, azimuth: int) -> None:
         self.heading_label.setText(f"{azimuth:03d}°")
         self.map.set_heading(azimuth)
+        self._show_offset()
+
+    def _show_offset(self) -> None:
+        offset, raw = self.rotator.offset, self.rotator.raw_heading
+        if not offset:
+            self.offset_label.setText("")
+            return
+        reads = f": the rotator itself reads {raw:03d}°" if raw is not None else ""
+        self.offset_label.setText(f"Turn offset {offset:+d}°{reads}.")
+
+    def _on_offset_chosen(self, degrees: int) -> None:
+        """The beam sweeps' suggested turn offset, taken in the Beam Sweep window."""
+        self.cfg.turn_offset = degrees
+        settings.save(self.cfg)
+        self.rotator.set_offset(degrees)
+        self._show_offset()
+        self._note(f"Turn offset set to {degrees:+d}°: every turn from now on adds it. Change it in Settings → "
+                   "Turning.")
 
     def _on_motion(self, text: str) -> None:
         self.motion_label.setText(text)
@@ -1257,7 +1293,9 @@ class MainWindow(QMainWindow):
             entry.turned_deg = value
             self._refresh_recent()
             what = f" for {entry.call}, {'long' if entry.long_path else 'short'} path"
-        self._note(f"Turned {how + ' ' if how else ''}to {value:03d}°{what}.")
+        raw = f" (the rotator to {self.rotator.raw(value):03d}°, with the {self.rotator.offset:+d}° turn offset)" \
+            if self.rotator.offset else ""
+        self._note(f"Turned {how + ' ' if how else ''}to {value:03d}°{what}{raw}.")
         return True
 
     def _note(self, text: str, refused: bool = False) -> None:
@@ -1415,6 +1453,19 @@ class MainWindow(QMainWindow):
                        "then either side of it.")
         else:
             self._note(f"Not swept for {entry.call}: {why}", refused=True)
+
+    def _on_sweep_finished(self, _text: str) -> None:
+        """A finished sweep's result in a line here too: a click's sweep leaves the focus in AetherSDR."""
+        c, plan = self.sweeper.change, self.sweeper.plan
+        if c is None or plan is None:
+            return
+        name = f" for {plan.reference_name}" if plan.turns_first and plan.reference_name else ""
+        if c.same:
+            self._note(f"Beam sweep{name}: {c.start:03d}°, where it started, is the best.")
+            return
+        way = "clockwise" if c.offset_deg > 0 else "anticlockwise"
+        self._note(f"Beam sweep{name}: {c.gain_db:+.1f} dB at {c.best:03d}°, {abs(c.offset_deg):.0f}° {way} "
+                   f"of {c.start:03d}° where it started. Turn to Best is in the Beam Sweep window.")
 
     def _auto_turn(self, entry: SpotEntry) -> None:
         """Turns to a clicked spot that resolved; otherwise the warning above already says why not."""
@@ -1691,6 +1742,7 @@ class MainWindow(QMainWindow):
         focus stays in AetherSDR."""
         if self._sweep_window is None:
             self._sweep_window = SweepWindow(self.sweeper, self.rotator, self, self._sweep_reported)
+            self._sweep_window.offsetChosen.connect(self._on_offset_chosen)
             self._sweep_window.set_theme(themes.resolve(self.cfg.theme))
         self._sweep_window.show()
         if activate:

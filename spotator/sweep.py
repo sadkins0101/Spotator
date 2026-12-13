@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import bisect
 import itertools
+import json
 import math
 from dataclasses import dataclass, field, replace
 
@@ -251,6 +252,8 @@ class Plan:
     """What the reference is, e.g. a callsign; "" for none."""
     rounds: tuple[int, ...] = ()
     """A deep sweep's half-widths, narrowest first; () for an ordinary sweep."""
+    stop: int = STOP_HEADING
+    """Where the end stops are, in the headings it was planned in (see Sweeper.stop)."""
 
     @property
     def full_circle(self) -> bool:
@@ -273,6 +276,11 @@ class Plan:
     def turns_first(self) -> bool:
         """Whether it starts by turning to the reported heading and reading the signal there."""
         return bool(self.passes) and self.passes[0].reference
+
+    @property
+    def initial(self) -> int:
+        """The heading the sweep starts from: the reported one it turns to first, else the antenna's."""
+        return self.centre if self.turns_first and self.centre is not None else self.start_heading
 
     def describe(self) -> str:
         if self.span is None:
@@ -537,7 +545,7 @@ def plan_sector(heading: int, half_width: int, centre: int | None = None,
         passes = (turn,) + plan_work(middle, there, arcs, _all_work(arcs), stop)
     else:
         passes = plan_work(heading, found, arcs, _all_work(arcs), stop)
-    return Plan("sector", heading, passes, (lo, hi), arcs, middle, reference, reference_name, rounds)
+    return Plan("sector", heading, passes, (lo, hi), arcs, middle, reference, reference_name, rounds, stop)
 
 
 def plan_full_circle(heading: int, stop: int = STOP_HEADING, candidates: list[int] | None = None,
@@ -551,17 +559,17 @@ def plan_full_circle(heading: int, stop: int = STOP_HEADING, candidates: list[in
     arcs = sector_arcs(stop, 360, stop)
     found = candidates if candidates is not None else positions(heading, stop=stop)
     passes = plan_work(heading, found, arcs, _all_work(arcs), stop)
-    return Plan("circle", heading, passes, None, arcs, None, reference, reference_name)
+    return Plan("circle", heading, passes, None, arcs, None, reference, reference_name, stop=stop)
 
 
-def might_meet_stop(candidates: list[int], heading: int, p: Pass) -> bool:
+def might_meet_stop(candidates: list[int], heading: int, p: Pass, stop: int = STOP_HEADING) -> bool:
     """Whether this pass, from some position the rotator may be at, ends near or past an end stop:
     where the controller may take the long way round."""
     if p.direction == ANY_WAY:
         return False
     reach = pass_length(heading, p)
     return any(abs(c + p.direction * reach) >= RANGE_DEG - DETOUR_NEAR_DEG
-               for c in (candidates or positions(heading)))
+               for c in (candidates or positions(heading, stop=stop)))
 
 
 # ── watching a pass ──────────────────────────────────────────────────────────
@@ -864,32 +872,206 @@ def _half_power_edges(smooth: dict[int, float], k: int, bin_deg: int) -> tuple[f
     return found[0], found[1]
 
 
+@dataclass(frozen=True)
+class Change:
+    """The best heading against another one, such as where the sweep started."""
+
+    start: int
+    best: int
+    start_dbm: float
+    """The level at start: its bin's, with any reading taken there at rest."""
+    best_dbm: float
+    scatter_db: float
+    """How far the binned levels scatter about their smoothed curve (bin_noise)."""
+
+    @property
+    def gain_db(self) -> float:
+        return self.best_dbm - self.start_dbm
+
+    @property
+    def offset_deg(self) -> float:
+        """From start to best, the short way: positive is clockwise."""
+        return signed_delta(self.start, self.best)
+
+    @property
+    def same(self) -> bool:
+        return abs(self.offset_deg) <= ON_TARGET_DEG
+
+    @property
+    def as_good(self) -> bool:
+        """The gain is within the readings' scatter: start is as good."""
+        return self.gain_db <= max(1.0, 2 * self.scatter_db)
+
+
+def change_from(result: Result, start: int, at_start: float | None = None, bin_deg: int = BIN_DEG,
+                gate_db: float | None = None) -> Change | None:
+    """The best heading against start: the level at start is its bin's, combined with at_start (dBm
+    read there at rest) when there is one (level(), with a deep sweep's gate_db). None without a best
+    heading, or when start wasn't swept and has no reading."""
+    if result.best is None or not result.average:
+        return None
+    smooth = _smooth(result.average, bin_deg)
+    levels = [v for v in (smooth.get(nearest_bin(start, bin_deg)), at_start) if v is not None]
+    if not levels:
+        return None
+    best_dbm = smooth.get(nearest_bin(result.best, bin_deg), max(smooth.values()))
+    return Change(start % 360, result.best, level(levels, gate_db), best_dbm, bin_noise(result.average, bin_deg))
+
+
 def compare(result: Result, reference: int, name: str = "", at_reference: float | None = None,
             bin_deg: int = BIN_DEG, gate_db: float | None = None) -> str | None:
     """The best heading against the reported one (a callbook's great-circle heading, say): how far
-    apart, and how much stronger. The level at the reported heading is its bin's, averaged with
-    at_reference (dBm read there at rest) when there is one (level(), with a deep sweep's gate_db).
-    None without a best heading."""
+    apart, and how much stronger (change_from). None without a best heading."""
     if result.best is None or not result.average:
         return None
     reference %= 360
     what = f"the reported {reference:03d}°" + (f" ({name})" if name else "")
-    smooth = _smooth(result.average, bin_deg)
-    levels = [v for v in (smooth.get(nearest_bin(reference, bin_deg)), at_reference) if v is not None]
-    if not levels:
+    c = change_from(result, reference, at_reference, bin_deg, gate_db)
+    if c is None:
         return f"{what[0].upper()}{what[1:]} wasn't swept, so it can't be compared."
-    ref_level = level(levels, gate_db)
-    best_level = smooth.get(nearest_bin(result.best, bin_deg), max(smooth.values()))
-    gap = best_level - ref_level
-    apart = signed_delta(reference, result.best)
-    if abs(apart) <= ON_TARGET_DEG:
+    if c.same:
         return f"That's {what}."
-    if gap <= max(1.0, 2 * bin_noise(result.average, bin_deg)):
-        return (f"{what[0].upper()}{what[1:]} is as good: {result.best:03d}° is only {max(gap, 0.0):.1f} dB "
+    if c.as_good:
+        return (f"{what[0].upper()}{what[1:]} is as good: {c.best:03d}° is only {max(c.gain_db, 0.0):.1f} dB "
                 "stronger, within the readings' scatter.")
-    way = "clockwise" if apart > 0 else "anticlockwise"
-    return (f"Best {result.best:03d}°, {abs(apart):.0f}° {way} of {what}, "
-            f"{gap:.0f} dB stronger than at {reference:03d}°.")
+    way = "clockwise" if c.offset_deg > 0 else "anticlockwise"
+    return (f"Best {c.best:03d}°, {abs(c.offset_deg):.0f}° {way} of {what}, "
+            f"{c.gain_db:.0f} dB stronger than at {reference:03d}°.")
+
+
+def describe_change(c: Change, what: str = "") -> tuple[str, str]:
+    """A finished sweep's result in two lines: a headline, and what it's against.
+    what: says what the start is, e.g. " (reported for WC6H)"."""
+    if c.same:
+        return (f"{c.start:03d}° is the best",
+                f"The best heading is the one the sweep started from{what}, at {c.best_dbm:.0f} dBm.")
+    way = "clockwise" if c.offset_deg > 0 else "anticlockwise"
+    detail = (f"Against {c.start_dbm:.0f} dBm at the starting heading {c.start:03d}°{what}; "
+              f"{abs(c.offset_deg):.0f}° {way} of it.")
+    if c.as_good:
+        detail += f" That's within the readings' scatter, so {c.start:03d}° is as good."
+    return f"{c.gain_db:+.1f} dB at {c.best:03d}°", detail
+
+
+# ── the turn offset, from many sweeps ──────────────────────────────────────
+
+
+HISTORY_MAX = 30
+"""Sweeps kept for the turn offset."""
+OFFSET_MIN_SWEEPS = 5
+OFFSET_MIN_SPAN_DEG = 60
+"""The reported headings must be at least this far apart: an offset that's the same every way round
+is the rotator's; one that changes with direction is the paths' or the installation's."""
+OFFSET_AGREE_DEG = 10
+"""A sweep agrees with the typical offset when it's within this of it."""
+OFFSET_MAJORITY = 2 / 3
+"""This share of the sweeps must agree."""
+OFFSET_MIN_DEG = 5
+"""A change of turn offset smaller than this isn't worth suggesting."""
+
+
+@dataclass(frozen=True)
+class Record:
+    """One finished sweep around a spot's reported heading, for the turn offset."""
+
+    when: float
+    call: str
+    reported: int
+    best: int
+    """In Spotator's headings, with turn_offset taken off."""
+    gain_db: float
+    deep: bool
+    turn_offset: int = 0
+    """Spotator's turn offset during the sweep."""
+
+    @property
+    def rotator_offset(self) -> float:
+        """Where the rotator's own heading was best, against the reported heading: the turn offset that
+        would have made the best heading the reported one. Positive is clockwise."""
+        return signed_delta(self.reported, self.best) + self.turn_offset
+
+
+def records_to_json(records: list[Record]) -> str:
+    return json.dumps([{"when": r.when, "call": r.call, "reported": r.reported, "best": r.best,
+                        "gain_db": round(r.gain_db, 2), "deep": r.deep, "turn_offset": r.turn_offset}
+                       for r in records[-HISTORY_MAX:]])
+
+
+def records_from_json(text: object) -> list[Record]:
+    """What records_to_json wrote; whatever can't be read is left out."""
+    try:
+        rows = json.loads(str(text)) if text else []
+    except ValueError:
+        return []
+    out: list[Record] = []
+    for row in rows if isinstance(rows, list) else []:
+        try:
+            out.append(Record(float(row["when"]), str(row["call"]), int(row["reported"]) % 360,
+                              int(row["best"]) % 360, float(row["gain_db"]), bool(row["deep"]),
+                              int(row.get("turn_offset", 0))))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+    return out[-HISTORY_MAX:]
+
+
+@dataclass(frozen=True)
+class OffsetAdvice:
+    sweeps: int
+    typical_deg: float
+    """The median of the sweeps' rotator_offset: positive is clockwise."""
+    agree: int
+    """How many sweeps are within OFFSET_AGREE_DEG of it."""
+    span_deg: float
+    """How far apart the reported headings are, at most."""
+    suggest: int | None
+    """The turn offset to use in Spotator; None to leave it as it is."""
+    text: str
+    """A line or two for the window."""
+    detail: str
+    """Why, for its tooltip."""
+
+
+OFFSET_WHY = ("A best heading that's off the reported one by the same amount every way round points to the "
+              "rotator, not the paths. A turn offset in Spotator adds it to every turn and takes it off the "
+              "heading read back, so the beam points where the Turn box says. If your controller has a heading "
+              "offset of its own, you could set it there instead, and leave Spotator's at 0.")
+
+
+def offset_advice(records: list[Record], current: int = 0) -> OffsetAdvice | None:
+    """Whether the sweeps so far say Spotator should add an offset to every turn, so the beam points
+    where the Turn box says: when most of OFFSET_MIN_SWEEPS or more, from directions OFFSET_MIN_SPAN_DEG
+    apart, agree on one. current: the turn offset in use. None with no sweeps."""
+    if not records:
+        return None
+    offsets = sorted(r.rotator_offset for r in records)
+    n = len(offsets)
+    typical = offsets[n // 2] if n % 2 else (offsets[n // 2 - 1] + offsets[n // 2]) / 2
+    agree = sum(abs(o - typical) <= OFFSET_AGREE_DEG for o in offsets)
+    span = max((circular_distance(a.reported, b.reported) for a in records for b in records), default=0.0)
+    way = "clockwise" if typical > 0 else "anticlockwise"
+    found = ("the rotator was typically best at the reported heading" if round(typical) == 0 else
+             f"the rotator was typically best {abs(typical):.0f}° {way} of the reported heading")
+    if n > 1:
+        found += f", {agree} within {OFFSET_AGREE_DEG}° of that"
+    sweeps = f"{n} sweep{'s' if n != 1 else ''}"
+
+    def advice(text: str, suggest: int | None = None, why: str = OFFSET_WHY) -> OffsetAdvice:
+        return OffsetAdvice(n, typical, agree, span, suggest, f"Turn offset: {text}", why)
+
+    if n < OFFSET_MIN_SWEEPS or span < OFFSET_MIN_SPAN_DEG:
+        return advice(f"over {sweeps} so far, {found}. Suggested once {OFFSET_MIN_SWEEPS} sweeps from "
+                      f"directions at least {OFFSET_MIN_SPAN_DEG}° apart mostly agree.")
+    head = f"over {sweeps} from directions up to {span:.0f}° apart, {found}."
+    if agree < OFFSET_MAJORITY * n:
+        return advice(f"{head} They don't mostly agree, so none is suggested.",
+                      why="Best headings that differ from one station to the next are more likely the paths or "
+                          "the beam's width than the rotator.")
+    fix = int(round(typical))
+    if abs(fix - current) < OFFSET_MIN_DEG:
+        return advice(f"{head} Spotator's {current:+d}° matches it." if current else
+                      f"{head} That's close enough: none needed.")
+    now = f" (now {current:+d}°)" if current else ""
+    return advice(f"{head} Suggested: {fix:+d}° in Spotator{now}.", fix)
 
 
 def bin_noise(average: dict[int, float], bin_deg: int = BIN_DEG) -> float:

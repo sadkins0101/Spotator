@@ -495,6 +495,20 @@ def test_menu_bar_has_the_usual_menus(window_factory):
     assert menus["Map"][:5] == ["Local", "State", "Country", "Country+", "World"]
 
 
+def test_the_turn_offset_is_a_setting_and_off_to_start(window_factory):
+    from spotator import settings
+
+    assert settings.load().turn_offset == 0
+    w = window_factory()
+    assert w.rotator.offset == 0 and w.offset_label.isHidden()
+    dialog = SettingsDialog(w.cfg)
+    dialog.turn_offset.setValue(12)
+    settings.save(dialog.result_settings())
+    assert settings.load().turn_offset == 12
+    settings.store().setValue("rotator/turn_offset", 500)  # hand-edited
+    assert settings.load().turn_offset == 180
+
+
 def test_the_map_starts_at_country_plus(window_factory):
     w = window_factory()
     assert w.map.level() == 3 and w.level_buttons.checkedButton().text() == "Country+"

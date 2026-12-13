@@ -96,7 +96,7 @@ That leaves your settings and passwords. To remove those too on a Mac, delete th
 | Home and map | Your grid square (`FN31pr`) or coordinates (`41.71, -72.73`); miles or km; street map at local zoom; the five zoom radii. |
 | Display | Map theme (Dark, Light, Night red, or match the system); greyline on or off and how strong; how long old spots take to fade. |
 | Rotator | The model, its address and GS-232A port; your antenna, for the beam-width wedge; for the ARCO, its VNC port and password. |
-| Turning | The Turn hotkey: ⌃⌥T on a Mac, Ctrl+Alt+T elsewhere, or none. |
+| Turning | The Turn hotkey: ⌃⌥T on a Mac, Ctrl+Alt+T elsewhere, or none. The turn offset (0 to start; [Turn offset](#turn-offset)). |
 | Spots and callbooks | AetherSDR's TCI address: `ws://localhost:50001`, or with AetherSDR on another computer, that computer's address in place of `localhost`. Your QRZ and HamQTH log-ins, and how long their answers are kept. |
 
 **On a microHAM ARCO**, open the LAN menu, tick **CONTROL PROTOCOL** and set it to **Yaesu GS-232A**. Changing any LAN setting switches the ARCO's LAN off: tick **LAN ENABLED** again before leaving the menu. The ARCO takes four connections at once, so other rotator software can stay connected too.
@@ -127,7 +127,8 @@ A spot's reported heading is the great-circle bearing from your home to where th
 - **The signal** is a slice's S-meter, which AetherSDR's TCI sends every 200 ms. Spotator picks the slice focused in AetherSDR; pick another in the list if you like.
 - **Both ways, averaged.** The rotator sweeps across and back without stopping between turns. Each S-meter reading gets the heading at the moment it arrived, worked out from the heading polls either side of it (every 0.25 s during a sweep). A reading always trails the antenna a little, and the two directions trail it in opposite ways, so the average cancels it out. Averaging also halves the effect of QSB.
 - **The best heading** is the middle of the beam's −3 dB points. Spotator also gives the −3 dB beamwidth and, after a full circle, how far down the far side is. If the beam doesn't fall 3 dB on both sides within the sector, it says the peak may be outside it.
-- **Against the reported heading:** for example, "Best 258°, 17° anticlockwise of the reported 275° (WC6H), 4 dB stronger than at 275°". The level at the reported heading comes from the reading taken there before the sweep, averaged with the sweep's own readings there. If the difference is within the scatter of the readings, it says the reported heading is as good.
+- **The result, big, at the end:** how much stronger the best heading is than where the sweep started, such as **+3.9 dB at 258°**, then "Against -74 dBm at the starting heading 275° (reported for WC6H); 17° anticlockwise of it." The start is the reported heading, or the antenna's for a sweep around it. If the difference is within the scatter of the readings, it says the starting heading is as good; if the start was best, it says that. The main window's note says it in a line too, for a click's sweep that left the focus in AetherSDR.
+- **Against the reported heading:** for example, "Best 258°, 17° anticlockwise of the reported 275° (WC6H), 4 dB stronger than at 275°". The level at the reported heading comes from the reading taken there before the sweep, averaged with the sweep's own readings there.
 - **Afterwards the rotator stays where the sweep ended.** **Turn to Best** turns to the best heading when you press it.
 - **A steady carrier** gives the clearest result, such as a beacon or a broadcast station. For a station that comes and goes, tick **Deep sweep**. Either way, leave the slice alone while the sweep runs. A strong signal off the back shows up as a second lobe.
 
@@ -146,6 +147,14 @@ The end stops of the tested ARCO's 450° rotator are near south, where headings 
 - If the controller still goes the long way round at a stop, the sweep follows. It leaves out the readings from that turn, lets the rotator arrive, and carries on from there, repeating the pass it interrupted. The result says it happened. If the rotator goes the long way round a second time for the same pass, its stops aren't where Spotator expects, and the sweep stops.
 - A sector across the stops that's wider than the overlap can't be swept from either side alone. It's swept in two parts, one from each side, with a turn round between them.
 - A full circle runs from south to south through north, from whichever end is nearer.
+
+### Turn offset
+
+If the beam is always best some way off the heading the rotator says (the antenna clamped to the mast a little off, the controller calibrated a little out), the sweeps show it. Each finished sweep around a spot's reported heading, with its best heading inside the sector, is kept (the last 30): the call, the reported heading, the best one. Below the result, a line says where the rotator was typically best against the reported heading so far, and how many sweeps agree.
+
+Once at least 5 sweeps, from directions at least 60° apart, mostly agree (two in three within 10° of the typical one), it suggests a **turn offset** in Spotator, such as −17°, with **Use −17° in Spotator** to take it. One direction alone, or sweeps that disagree, point to the paths or the beam's width rather than the rotator, so then it suggests nothing. Under 5° isn't worth one. **Forget these sweeps** starts the count again.
+
+With a turn offset, Spotator adds it to every turn it sends and takes it off every heading it reads, so every heading in Spotator is where the beam points: a turn to 275° with −17° sends the rotator to 258°. The main window shows the offset and the rotator's own heading under the big one. The controller's own display, the ARCO's screen, and other programs connected to it (AetherSDR's rotator tile, say) still show the rotator's own heading. Set it, change it or take it off (0) in Settings → Turning; changing it ends a running sweep. Spotator never changes the controller's settings. If your controller has a heading offset of its own, you could set it there instead and leave Spotator's at 0.
 
 ## Where the heading comes from
 
@@ -224,7 +233,7 @@ While spots are on the map, Spotator looks them up in your callbook for a better
 
 ## Privacy
 
-- **Stored on your computer:** settings in an INI file (`~/.config/spotator/spotator.ini` on macOS and Linux, `%APPDATA%\spotator\spotator.ini` on Windows); passwords in the system keychain (macOS Keychain, Windows Credential Locker, Secret Service on Linux), never in a file; street map tiles, and callbook answers (call, name, place and position; 30 days unless set otherwise), in the system's cache folder. Clear the answers in Settings → Spots and callbooks.
+- **Stored on your computer:** settings in an INI file (`~/.config/spotator/spotator.ini` on macOS and Linux, `%APPDATA%\spotator\spotator.ini` on Windows), with the last 30 beam sweeps' calls and headings for the turn offset; passwords in the system keychain (macOS Keychain, Windows Credential Locker, Secret Service on Linux), never in a file; street map tiles, and callbook answers (call, name, place and position; 30 days unless set otherwise), in the system's cache folder. Clear the answers in Settings → Spots and callbooks.
 - **Sent over the internet:** the callsigns you click or type, with your log-in, to QRZ.com and HamQTH (HTTPS). QRZ's login takes the password as a URL parameter, as QRZ's XML interface specifies; HamQTH's goes in the request body. The street map is on by default: whenever the map shows 120 km or less around home, it fetches tiles from OpenStreetMap's servers, which reveals roughly where home is. Turn it off in Settings → Home and map.
 - **Sent to a DX cluster or RBN,** only once you press Connect or turn on Auto-Connect: your callsign to log in, your startup commands, what you type in the console, and `bye` when disconnecting. The callsigns of spots on the map, when looking them up is on, go to QRZ.com and HamQTH as above. None of this goes to AetherSDR.
 - **Sent to AetherSDR,** over TCI, only when you click a spot on Spotator's map with **Map clicks tune AetherSDR** ticked (off by default): `vfo:TRX,0,FREQ_HZ;`, tuning the focused slice to that spot (the slice of your last spot click in AetherSDR before 26.7.4). Nothing else is sent.

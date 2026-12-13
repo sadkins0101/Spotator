@@ -17,6 +17,11 @@ For the beam sweep, each heading reply is also timed: replies come in order,
 so the k-th one answers the k-th C still waiting, and the reading was taken
 somewhere between that C going out and its reply coming back. The midpoint is
 the best guess when Wi-Fi holds one up for seconds.
+
+The turn offset (Settings → Rotator, suggested by the beam sweeps) is added
+to every turn sent and taken off every heading read, so every heading this
+class gives or takes is where the beam points. Only the bytes on the wire
+are the controller's own headings (raw_heading).
 """
 
 from __future__ import annotations
@@ -157,6 +162,7 @@ class RotatorLink(QObject):
     motionChanged = Signal(str)  # "Turning to 245°…", "Arrived at 245°", …
     turnSent = Signal(int)
     stopSent = Signal()
+    offsetChanged = Signal(int)
     closing = Signal()
     """About to close or replace the connection: the last chance to send a Stop on it."""
 
@@ -185,6 +191,11 @@ class RotatorLink(QObject):
         self._clock.start()
         self._read_sent_ms: int | None = None
         self.heading: int | None = None
+        """Where the beam points: the controller's heading with the turn offset taken off."""
+        self.raw_heading: int | None = None
+        """The controller's own heading, as it reports it."""
+        self.offset = 0
+        """The turn offset: added to every turn sent, taken off every heading read."""
         self.connected = False
 
         self._socket = QTcpSocket(self)
@@ -242,10 +253,29 @@ class RotatorLink(QObject):
         self._set_connected(False)
         self.statusChanged.emit("Not connected")
 
+    def set_offset(self, degrees: int) -> None:
+        """The turn offset, -180 to 180. A new one changes the heading at once (headingChanged)."""
+        degrees = max(-180, min(180, int(degrees)))
+        if degrees == self.offset:
+            return
+        self.offset = degrees
+        self._watch.cancel()  # a turn under way was watched in the old headings
+        self.offsetChanged.emit(degrees)
+        if self.raw_heading is not None:
+            self.heading = (self.raw_heading - degrees) % 360
+            self.headingChanged.emit(self.heading)
+
+    def raw(self, azimuth: int) -> int:
+        """The controller's heading for a beam heading."""
+        return (azimuth + self.offset) % 360
+
     def turn_to(self, azimuth: int) -> bool:
+        """Turns the beam to azimuth: the controller to azimuth plus the turn offset."""
         if not self.connected:
             return False
-        data = turn_bytes(azimuth)
+        if not 0 <= azimuth <= 359:
+            raise ValueError(f"heading {azimuth!r} is outside 0-359")
+        data = turn_bytes(self.raw(azimuth))
         self._socket.write(data)
         self._watch.start(azimuth, self.heading, self._now())
         self._start_poll(self.POLL_TURNING_MS)
@@ -336,7 +366,9 @@ class RotatorLink(QObject):
             waiting.popleft()
         return (waiting.popleft() + now) / 2 if waiting else now
 
-    def _take_heading(self, azimuth: int, read_at: float) -> None:
+    def _take_heading(self, raw: int, read_at: float) -> None:
+        self.raw_heading = raw
+        azimuth = (raw - self.offset) % 360
         self._watch.heading(azimuth, self._now())
         self.headingRead.emit(azimuth, read_at)
         if azimuth != self.heading:
@@ -349,7 +381,7 @@ class RotatorLink(QObject):
             # its own, and the next heading read is the truth.
             target = self._watch.target
             self._watch.cancel()
-            self.heading = None
+            self.heading = self.raw_heading = None
             if target is not None:
                 self.motionChanged.emit(
                     f"The connection ended during the turn to {target}°: the controller finishes it on its own")

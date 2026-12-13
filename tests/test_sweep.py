@@ -577,6 +577,80 @@ def test_a_deep_sweeps_gated_levels_arent_fooled_by_a_signal_that_comes_and_goes
     assert sweep.compare(gated, 275, "WC6H", at_reference=-105, gate_db=sweep.GATE_DB) == text
 
 
+def test_the_change_from_where_the_sweep_started():
+    rng = random.Random(4)
+    cw = sweep_points(215, 140, CW, 258, 4, 0.5, rng)
+    acw = sweep_points(355, 140, ACW, 258, 4, 0.5, rng)
+    res = analyze(cw, acw, (215, 355))
+    c = sweep.change_from(res, 295)
+    assert c.start == 295 and c.best == res.best and c.offset_deg < -30 and not c.same and not c.as_good
+    assert c.gain_db == pytest.approx(c.best_dbm - c.start_dbm)
+    headline, detail = sweep.describe_change(c, " (reported for WC6H)")
+    assert re.fullmatch(r"\+[3-5]\.\d dB at 2[56]\d°", headline), headline
+    assert re.fullmatch(r"Against -7\d dBm at the starting heading 295° \(reported for WC6H\); "
+                        r"3\d° anticlockwise of it\.", detail), detail
+    assert sweep.change_from(res, 100) is None  # not swept, and no reading there
+    assert sweep.change_from(res, 100, at_start=-90.0).start_dbm == -90.0
+    near = sweep.change_from(res, 264)
+    assert near.as_good and describe_detail(near).endswith("That's within the readings' scatter, so 264° is as good.")
+    same = sweep.change_from(res, res.best)
+    assert same.same and sweep.describe_change(same)[0] == f"{res.best:03d}° is the best"
+
+
+def describe_detail(c):
+    return sweep.describe_change(c)[1]
+
+
+def record(reported: int, best: int, turn_offset: int = 0, call: str = "W1CALL") -> sweep.Record:
+    return sweep.Record(1.0, call, reported, best, 3.0, True, turn_offset)
+
+
+def test_sweep_records_survive_a_round_trip_and_a_bad_one_is_left_out():
+    records = [record(275, 258), record(40, 25, turn_offset=-5)]
+    assert sweep.records_from_json(sweep.records_to_json(records)) == records
+    assert records[0].rotator_offset == -17 and records[1].rotator_offset == -20
+    assert sweep.records_from_json("") == [] and sweep.records_from_json("not json") == []
+    assert sweep.records_from_json('[{"when": 1}, 5, {"when": 2, "call": "K1A", "reported": 10, "best": 5, '
+                                   '"gain_db": 1, "deep": false}]') == [sweep.Record(2.0, "K1A", 10, 5, 1.0, False)]
+    many = [record(i % 360, i % 360) for i in range(sweep.HISTORY_MAX + 5)]
+    assert len(sweep.records_from_json(sweep.records_to_json(many))) == sweep.HISTORY_MAX
+
+
+def test_a_turn_offset_is_suggested_once_most_sweeps_from_several_directions_agree():
+    assert sweep.offset_advice([]) is None
+    one = sweep.offset_advice([record(275, 258)])
+    assert one.suggest is None and one.text == (
+        "Turn offset: over 1 sweep so far, the rotator was typically best 17° anticlockwise of the reported "
+        "heading. Suggested once 5 sweeps from directions at least 60° apart mostly agree.")
+    # Five, but all from about the same direction: it could be the path.
+    narrow = sweep.offset_advice([record(270 + i, 253 + i) for i in range(5)])
+    assert narrow.suggest is None and narrow.span_deg < 60
+    # Five from all round, four of them about 17° anticlockwise: suggest -17°.
+    spread = [record(275, 258), record(40, 22), record(120, 104), record(200, 182), record(330, 340)]
+    advice = sweep.offset_advice(spread)
+    assert advice.suggest == -17 and advice.agree == 4 and advice.typical_deg == -17
+    assert advice.text == ("Turn offset: over 5 sweeps from directions up to 160° apart, the rotator was "
+                           "typically best 17° anticlockwise of the reported heading, 4 within 10° of that. "
+                           "Suggested: -17° in Spotator.")
+    assert "adds it to every turn" in advice.detail
+    assert "If your controller has a heading offset of its own, you could set it there instead" in advice.detail
+    # In use already: the sweeps then find the best heading at the reported one, and it matches.
+    using = [record(r.reported, r.reported, turn_offset=-17) for r in spread]
+    matches = sweep.offset_advice(using, current=-17)
+    assert matches.suggest is None and matches.text.endswith("Spotator's -17° matches it.")
+    # Taken off again: the same sweeps suggest it again; changed by hand, they say so.
+    assert sweep.offset_advice(using, current=0).suggest == -17
+    assert sweep.offset_advice(using, current=-5).text.endswith("Suggested: -17° in Spotator (now -5°).")
+    # They don't mostly agree: no suggestion.
+    scattered = [record(275, 258), record(40, 60), record(120, 104), record(200, 230), record(330, 300)]
+    advice = sweep.offset_advice(scattered)
+    assert advice.suggest is None and "don't mostly agree" in advice.text and "the paths" in advice.detail
+    small = [record(r.reported, (r.reported + 2) % 360) for r in spread]
+    assert sweep.offset_advice(small).text.endswith("That's close enough: none needed.")
+    # Clockwise: +20°.
+    assert sweep.offset_advice([record(r.reported, (r.reported + 20) % 360) for r in spread]).suggest == 20
+
+
 def test_no_readings_no_best():
     res = analyze([], [], (0, 90))
     assert res.best is None and res.peak_dbm is None and not res.both_ways

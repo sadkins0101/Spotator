@@ -200,3 +200,17 @@ def test_a_sweep_needs_the_rotator_and_a_live_meter():
     assert s.why_not(0) == "No recent S-meter readings for Receiver 0."
     s.meter(0, -80, 99.5)
     assert s.why_not(0) is None
+
+
+def test_a_new_turn_offset_stops_a_sweep_and_moves_the_end_stops():
+    with Rig(scale=10, best=115, azimuth=100) as rig:
+        assert rig.sweeper.stop == 180
+        assert rig.sweeper.start(sweep.plan_sector(100, 60), 0)
+        assert wait_until(lambda: any(c.startswith("M") for c in rig.sim.commands()), 3000)
+        rig.link.set_offset(-17)
+        assert rig.sweeper.status == "Stopped: the turn offset changed"
+        assert not rig.sweeper.running and wait_until(lambda: "S" in rig.sim.commands(), 2000)
+        assert rig.sweeper.stop == 197 and rig.sweeper.position.stop == 197  # the stops, in Spotator's headings
+        plan = sweep.plan_sector(rig.link.heading, 45, candidates=rig.sweeper.candidates(rig.link.heading),
+                                 stop=rig.sweeper.stop)
+        assert plan.stop == 197

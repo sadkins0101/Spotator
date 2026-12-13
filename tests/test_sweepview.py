@@ -188,3 +188,33 @@ def test_deep_sweep_is_off_by_default_remembered_and_planned():
     link.connected, link.heading = False, None
     w.close()
     assert SweepWindow(Sweeper(link), link).deep
+
+
+def test_a_finished_sweeps_result_and_the_turn_offset_line():
+    from spotator.sweepview import load_history, save_history
+
+    link = RotatorLink()
+    sweeper = Sweeper(link)
+    w = SweepWindow(sweeper, link)
+    w.show()
+    assert w.hint.isVisibleTo(w) and not w.summary.isVisibleTo(w) and not w.history_note.isVisibleTo(w)
+    res = a_result()
+    sweeper.plan = sweep.plan_sector(res.best, 45, centre=275, reference=275, reference_name="W6CALL",
+                                     turn_first=True)
+    sweeper.result = res
+    sweeper.reference_dbm = -80.0  # read at 275° before the sweep
+    sweeper.change = sweep.change_from(res, 275, -80.0)
+    save_history([sweep.Record(1.0, "A1", 275, 258, 3.0, False)])
+    w._on_finished("Done.")
+    assert w.summary.isVisibleTo(w) and not w.hint.isVisibleTo(w)
+    assert f"dB at {res.best:03d}°" in w.summary.text() and "(reported for W6CALL)" in w.summary.text()
+    assert len(load_history()) == 2  # this one kept too
+    assert w.history_note.isVisibleTo(w) and "over 2 sweeps so far" in w.history_note.text()
+    assert "Use " not in w.history_note.text() and w.history_note.toolTip() == sweep.OFFSET_WHY
+    w._on_link("forget")
+    assert load_history() == [] and not w.history_note.isVisibleTo(w)
+    # A new sweep puts the hint back (start() clears the last result before it says it's running).
+    sweeper.change = None
+    sweeper.runningChanged.emit(True)
+    assert w.hint.isVisibleTo(w) and not w.summary.isVisibleTo(w)
+    w.close()

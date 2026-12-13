@@ -137,6 +137,39 @@ def test_link_reads_turns_and_stops_against_the_simulator():
             link.disconnect_from()
 
 
+def test_a_turn_offset_is_added_to_every_turn_and_taken_off_every_heading():
+    """The rotator is best at 258° for a station reported at 275°: with a -17° offset, Spotator's 275°
+    is the rotator's 258°."""
+    with SimThread(**ARCO_LIKE) as sim:
+        link = RotatorLink(watch=TurnWatch(rest_ms=800))
+        motions: list[str] = []
+        headings: list[int] = []
+        offsets: list[int] = []
+        link.motionChanged.connect(motions.append)
+        link.headingChanged.connect(headings.append)
+        link.offsetChanged.connect(offsets.append)
+        link.connect_to("127.0.0.1", sim.lan_port)
+        try:
+            assert wait_until(lambda: link.connected and link.heading == 100, 4000)
+            link.set_offset(-17)
+            assert offsets == [-17] and link.heading == 117 and link.raw_heading == 100  # at once
+            assert headings[-1] == 117
+            assert link.raw(275) == 258 and link.raw(5) == 348
+            assert link.turn_to(275)
+            assert wait_until(lambda: "Arrived at 275°" in motions, 8000), motions
+            assert link.heading == 275 and link.raw_heading == 258
+            assert "M258" in sim.commands() and "M275" not in sim.commands()
+            link.set_offset(-17)  # the same again: nothing changes
+            assert offsets == [-17]
+            link.set_offset(400)
+            assert link.offset == 180  # -180 to 180
+            link.set_offset(0)
+            assert link.heading == 258
+        finally:
+            link.disconnect_from()
+        assert link.heading is None and link.raw_heading is None
+
+
 def test_link_refuses_to_turn_when_not_connected():
     link = RotatorLink()
     assert not link.turn_to(100)
