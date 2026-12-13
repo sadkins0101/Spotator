@@ -30,10 +30,19 @@ from .sweeper import Sweeper
 
 RANGE_DB = 30.0
 """The plot's depth below the strongest reading."""
-HINT = ("Tune a slice to a steady carrier, such as a beacon or a broadcast station, and leave it alone "
-        "while the sweep runs. A strong signal off the back shows up as a second lobe. Stop or Esc "
-        "stops the rotator. While a sweep runs, spot clicks don't turn it, unless each clicked spot is swept: "
-        "then the latest click's sweep takes over.")
+HINT = ("A steady carrier, such as a beacon or a broadcast station, gives the clearest result; for a station "
+        "that comes and goes, tick Deep sweep. Leave the slice alone while the sweep runs. A strong signal off "
+        "the back shows up as a second lobe. Stop or Esc stops the rotator. While a sweep runs, spot clicks "
+        "don't turn it, unless each clicked spot is swept: then the latest click's sweep takes over.")
+DEEP_TIP = ("For a signal that comes and goes, such as CW or a contest station listening between calls, "
+            "where one pass can cross the best heading in a gap and miss it.\n\n"
+            "It sweeps a narrow window around the middle first, then wider ones out to the full sector "
+            "(±15°, ±30° then ±45° for ±45°), each both ways, so the headings near the middle are crossed "
+            "most often. At the reported heading it reads for 4 s instead of 2. Each heading's level is "
+            "taken from its readings while the signal was there: those more than "
+            f"{sweep.GATE_DB:.0f} dB below its strongest are left out.\n\n"
+            "It takes about twice as long. It applies to sector sweeps, and to each clicked spot's sweep; "
+            "a full circle is swept the ordinary way.")
 
 
 NO_METER = "No S-meter readings yet"
@@ -263,6 +272,10 @@ class SweepWindow(QDialog):
         row.addWidget(self.circle_radio)
         row.addStretch(1)
         layout.addLayout(row)
+        self.deep_box = QCheckBox("Deep sweep, for signals that come and go (CW, contests)")
+        self.deep_box.setToolTip(DEEP_TIP)
+        self.deep_box.setChecked(_flag(store.value("sweep/deep", False)))
+        layout.addWidget(self.deep_box)
         self.on_click_box = QCheckBox("Sweep each clicked spot")
         self.on_click_box.setChecked(_flag(store.value("sweep/on_click", False)))
         layout.addWidget(self.on_click_box)
@@ -303,6 +316,7 @@ class SweepWindow(QDialog):
         self.sector_radio.toggled.connect(self._remember)
         self.around_box.activated.connect(self._remember)
         self.on_click_box.toggled.connect(self._remember)
+        self.deep_box.toggled.connect(self._remember)
         sweeper.statusChanged.connect(self.status.setText)
         sweeper.runningChanged.connect(lambda _on: self._refresh())
         link.headingChanged.connect(self.plot.set_heading)
@@ -330,11 +344,15 @@ class SweepWindow(QDialog):
         around_reported = ref is not None and self._around() == AROUND_REPORTED
         return sweep.plan_sector(heading, self.width_spin.value(), centre=ref if around_reported else None,
                                  candidates=candidates, reference=ref, reference_name=name,
-                                 turn_first=around_reported)
+                                 turn_first=around_reported, deep=self.deep)
 
     @property
     def sweeps_clicks(self) -> bool:
         return self.on_click_box.isChecked()
+
+    @property
+    def deep(self) -> bool:
+        return self.deep_box.isChecked()
 
     def sweep_reported(self, heading: int, name: str) -> str | None:
         """A spot click's sweep: turn to its reported heading, read the signal there, then sweep
@@ -350,7 +368,7 @@ class SweepWindow(QDialog):
         assert trx is not None and antenna is not None
         plan = sweep.plan_sector(antenna, self.width_spin.value(), centre=heading,
                                  candidates=self.sweeper.candidates(antenna), reference=heading,
-                                 reference_name=name, turn_first=True)
+                                 reference_name=name, turn_first=True, deep=self.deep)
         self.sweeper.take_over(f"a newer spot click, {name or f'{heading:03d}°'}, takes over")
         self.sweeper.start(plan, trx)
         self._refresh()
@@ -407,6 +425,7 @@ class SweepWindow(QDialog):
         store.setValue("sweep/mode", "circle" if self.circle_radio.isChecked() else "sector")
         store.setValue("sweep/around", self._around())
         store.setValue("sweep/on_click", self.on_click_box.isChecked())
+        store.setValue("sweep/deep", self.deep_box.isChecked())
         self._refresh()
 
     def _refresh(self) -> None:
@@ -437,8 +456,11 @@ class SweepWindow(QDialog):
                 text += " The Turn box is empty, so it's around the antenna's heading."
             self.preview.setText(text)
         self._label_around()
+        half = self.width_spin.value()
+        rounds = sweep.deep_rounds(max(sweep.SECTOR_MIN, half)) if self.deep else ()
+        widths = (", ".join(f"±{h}°" for h in rounds[:-1]) + f" then ±{rounds[-1]}°") if rounds else f"±{half}°"
         note = (f"A spot clicked in AetherSDR or on the map turns to its reported heading, reads the signal "
-                f"there, then sweeps ±{self.width_spin.value()}° around it, in place of Turn automatically. "
+                f"there, then sweeps {widths} around it, in place of Turn automatically. "
                 "A newer click takes over; a spot with no heading never moves the rotator.")
         if self.on_click_note.text() != note:
             self.on_click_note.setText(note)
@@ -449,6 +471,7 @@ class SweepWindow(QDialog):
             w.setEnabled(not running)
         self.width_spin.setEnabled(not running and self.sector_radio.isChecked())
         self.around_box.setEnabled(not running and self.sector_radio.isChecked())
+        self.deep_box.setEnabled(not running)
         self.start_button.setEnabled(not running and self.link.connected)
         self.stop_button.setEnabled(self.link.connected)
         res = self.sweeper.result

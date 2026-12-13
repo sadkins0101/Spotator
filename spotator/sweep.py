@@ -32,6 +32,12 @@ centered on north; see the arco repo's docs/arco-gs232a-protocol.md, §3 and §7
 - Sweeping both ways and averaging cancels the lag between a reading and its
   heading (poll timing, the meter's throttle, AGC: 5° or more at speed) and
   halves the damage from QSB.
+- A deep sweep is for a signal that comes and goes (CW, a contest station
+  listening between calls), where a single crossing of the best heading can
+  fall in a gap. It sweeps a narrow window around the middle first, then wider
+  ones out to the whole sector, so the headings near the middle are crossed
+  most often; and a heading's level is the mean of its readings within GATE_DB
+  of its strongest, so the gaps don't pull it down.
 """
 
 from __future__ import annotations
@@ -39,7 +45,7 @@ from __future__ import annotations
 import bisect
 import itertools
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 CW, ACW = 1, -1
 """Clockwise (headings rising) and anticlockwise."""
@@ -65,6 +71,15 @@ SETTLE_S = 3.0
 last degree after 2 s at rest."""
 REFERENCE_S = 2.0
 """How long the signal is read at the reported heading, at rest, before the sweep."""
+REFERENCE_DEEP_S = 4.0
+"""The same for a deep sweep: longer, so a signal that comes and goes is heard there."""
+GATE_DB = 6.0
+"""Deep sweep: only the readings within this much of a heading's strongest give its level, so the
+gaps between transmissions (CW key-up, a station listening) don't count."""
+DEEP_STEPS = 3
+"""A deep sweep widens in this many rounds: a third of the sector's half-width, two thirds, the whole."""
+DEEP_MIN_DEG = 5
+"""A deep sweep's narrowest round is at least ± this."""
 NO_MOTION_S = 6.0
 """Unchanged this long, away from the target, fails a pass: motion starts by ~2 s after M."""
 MAX_GAP_S = 3.0
@@ -209,6 +224,10 @@ class Arc:
     width: int
     starts: tuple[int, ...]
     """Where its anticlockwise end can sit on the range; two when it fits either side of the overlap."""
+    round: int = 0
+    """A deep sweep's round, narrowest first: each round is swept before the next one starts."""
+    stage: str = ""
+    """A deep sweep's round in the status line, e.g. "±15° (1 of 3)"; "" otherwise."""
 
     @property
     def hi(self) -> int:
@@ -230,10 +249,25 @@ class Plan:
     """The reported heading (the Turn box) to compare the best one with, if any."""
     reference_name: str = ""
     """What the reference is, e.g. a callsign; "" for none."""
+    rounds: tuple[int, ...] = ()
+    """A deep sweep's half-widths, narrowest first; () for an ordinary sweep."""
 
     @property
     def full_circle(self) -> bool:
         return self.span is None
+
+    @property
+    def deep(self) -> bool:
+        return bool(self.rounds)
+
+    @property
+    def gate_db(self) -> float | None:
+        """For level(): a deep sweep leaves out the gaps in a signal that comes and goes."""
+        return GATE_DB if self.deep else None
+
+    @property
+    def reference_s(self) -> float:
+        return REFERENCE_DEEP_S if self.deep else REFERENCE_S
 
     @property
     def turns_first(self) -> bool:
@@ -246,12 +280,19 @@ class Plan:
         lo, hi = self.span
         half = int(round(cw_delta(lo, hi) / 2))
         centre = self.start_heading if self.centre is None else self.centre
-        if self.turns_first:
-            name = f" ({self.reference_name})" if self.reference_name else ""
+        name = f" ({self.reference_name})" if self.reference_name else ""
+        if self.deep:
+            widths = ", ".join(f"±{h}°" for h in self.rounds[:-1]) + f" then ±{self.rounds[-1]}°"
+            if self.turns_first:
+                text = (f"Turn to the reported {centre:03d}°{name}, then a deep sweep: {widths} around it "
+                        f"({lo:03d}°–{hi:03d}°)")
+            else:
+                text = f"Deep sweep: {widths} around {centre:03d}° ({lo:03d}°–{hi:03d}°)"
+        elif self.turns_first:
             text = f"Turn to the reported {centre:03d}°{name}, then sector {lo:03d}°–{hi:03d}° (±{half}° around it)"
         else:
             text = f"Sector {lo:03d}°–{hi:03d}° (±{half}° around {centre:03d}°)"
-        if len(self.arcs) > 1:
+        if self.arcs and sum(a.round == self.arcs[-1].round for a in self.arcs) > 1:
             text += ", in two parts either side of the end stops"
         return text
 
@@ -266,7 +307,7 @@ class Plan:
                 length = pass_length(at, p)
             total += TURN_OVERHEAD_S + length / CRUISE_DEG_S + (p.settle_s or REST_S)
             if p.reference:
-                total += REFERENCE_S
+                total += self.reference_s
             at = p.end
         return total
 
@@ -370,7 +411,23 @@ def plan_work(heading: int, candidates: list[int], arcs: tuple[Arc, ...],
 
 def _plan_from(at: int, arcs: tuple[Arc, ...], work: list[tuple[int, int]],
                stop: int) -> tuple[tuple[Pass, ...], int]:
-    """The shortest way to do the work from a known position; and where its first sweep starts."""
+    """The shortest way to do the work from a known position, a deep sweep's narrowest round first;
+    and where its first sweep starts."""
+    passes: list[Pass] = []
+    first_start: int | None = None
+    pos = at
+    for r in sorted({arcs[i].round for i, _ in work}):
+        part = [(i, d) for i, d in work if arcs[i].round == r]
+        more, start, pos = _plan_round(pos, arcs, part, stop, first=not passes)
+        passes += more
+        if first_start is None:
+            first_start = start
+    return tuple(passes), (first_start if first_start is not None else at)
+
+
+def _plan_round(at: int, arcs: tuple[Arc, ...], work: list[tuple[int, int]], stop: int,
+                first: bool) -> tuple[list[Pass], int, int]:
+    """The shortest way to do one round's work: its passes, where its first sweep starts and where it ends."""
     needed: dict[int, list[int]] = {}
     for arc, direction in work:
         needed.setdefault(arc, [])
@@ -405,9 +462,13 @@ def _plan_from(at: int, arcs: tuple[Arc, ...], work: list[tuple[int, int]],
     pos = at
     first_start: int | None = None
     for n, (i, frm, to, back) in enumerate(best[1]):
+        stage = arcs[i].stage
         if abs(frm - pos) > ON_TARGET_DEG:
-            label = (f"Moving to the start, {heading_at(frm, stop):03d}°" if n == 0 else
-                     f"Moving round to the other side of the end stops, {heading_at(frm, stop):03d}°")
+            h = heading_at(frm, stop)
+            label = (f"Moving to the start, {h:03d}°" if n == 0 and first else
+                     f"Widening to {stage}: moving to {h:03d}°" if n == 0 and stage else
+                     f"Moving to {h:03d}°" if n == 0 else
+                     f"Moving round to the other side of the end stops, {h:03d}°")
             passes.append(_range_pass(pos, frm, False, label, stop=stop))
         if first_start is None:
             first_start = frm
@@ -418,30 +479,51 @@ def _plan_from(at: int, arcs: tuple[Arc, ...], work: list[tuple[int, int]],
             label = (f"Sweeping {again}{way}, a full circle" if width >= 360 and not k else
                      f"Sweeping {again}{way}" if width >= 360 else
                      f"Sweeping {again}{way} to {heading_at(b, stop):03d}°")
+            if stage:
+                label = f"{stage}: s{label[1:]}"
             passes.append(_range_pass(a, b, True, label, i, stop))
         pos = frm if back else to
-    return tuple(passes), (first_start if first_start is not None else at)
+    return passes, (first_start if first_start is not None else at), pos
 
 
 def _all_work(arcs: tuple[Arc, ...]) -> list[tuple[int, int]]:
     return [(i, d) for i in range(len(arcs)) for d in (CW, ACW)]
 
 
+def deep_rounds(half_width: int) -> tuple[int, ...]:
+    """A deep sweep's half-widths, narrowest first, ending with the whole sector: ±15°, ±30°, ±45° for ±45°."""
+    out: list[int] = []
+    for i in range(1, DEEP_STEPS + 1):
+        h = int(round(half_width * i / DEEP_STEPS))
+        if h >= DEEP_MIN_DEG and h not in out:
+            out.append(h)
+    return tuple(out)
+
+
 def plan_sector(heading: int, half_width: int, centre: int | None = None,
                 candidates: list[int] | None = None, stop: int = STOP_HEADING,
                 reference: int | None = None, reference_name: str = "",
-                turn_first: bool = False) -> Plan:
+                turn_first: bool = False, deep: bool = False) -> Plan:
     """±half_width around centre (the heading if None), measured both ways, from heading.
 
     candidates: where the rotator may be on its range (RangeTracker); None for
     what the heading alone allows. turn_first: start with a plain turn to the
     centre (the reported heading), and read the signal there at rest, then
-    sweep out to one edge, across to the other, and back.
+    sweep out to one edge, across to the other, and back. deep: sweep a narrow
+    window around the centre first, then wider ones out to ±half_width, each
+    both ways (deep_rounds).
     """
     half_width = max(SECTOR_MIN, min(SECTOR_MAX, int(half_width)))
     middle = heading if centre is None else int(centre) % 360
     lo, hi = (middle - half_width) % 360, (middle + half_width) % 360
-    arcs = sector_arcs(lo, 2 * half_width, stop)
+    rounds = deep_rounds(half_width) if deep else ()
+    if rounds:
+        arcs: tuple[Arc, ...] = ()
+        for r, h in enumerate(rounds):
+            stage = f"±{h}° ({r + 1} of {len(rounds)})"
+            arcs += tuple(replace(a, round=r, stage=stage) for a in sector_arcs((middle - h) % 360, 2 * h, stop))
+    else:
+        arcs = sector_arcs(lo, 2 * half_width, stop)
     found = candidates if candidates is not None else positions(heading, stop=stop)
     if turn_first:
         name = f" ({reference_name})" if reference_name else ""
@@ -455,7 +537,7 @@ def plan_sector(heading: int, half_width: int, centre: int | None = None,
         passes = (turn,) + plan_work(middle, there, arcs, _all_work(arcs), stop)
     else:
         passes = plan_work(heading, found, arcs, _all_work(arcs), stop)
-    return Plan("sector", heading, passes, (lo, hi), arcs, middle, reference, reference_name)
+    return Plan("sector", heading, passes, (lo, hi), arcs, middle, reference, reference_name, rounds)
 
 
 def plan_full_circle(heading: int, stop: int = STOP_HEADING, candidates: list[int] | None = None,
@@ -676,14 +758,22 @@ def place(data: PassData) -> list[tuple[float, float]]:
     return out
 
 
-def bin_means(points: list[tuple[float, float]], bin_deg: int = BIN_DEG) -> dict[int, float]:
-    """The mean dBm in each bin, keyed by the bin's center heading."""
-    sums: dict[int, list[float]] = {}
+def level(values: list[float], gate_db: float | None = None) -> float:
+    """The mean of some dBm readings; with gate_db, of only those within gate_db of the strongest:
+    the level while the signal was there, for one that comes and goes."""
+    if gate_db is not None:
+        top = max(values)
+        values = [v for v in values if v >= top - gate_db]
+    return sum(values) / len(values)
+
+
+def bin_means(points: list[tuple[float, float]], bin_deg: int = BIN_DEG,
+              gate_db: float | None = None) -> dict[int, float]:
+    """The level in each bin (level()), keyed by the bin's center heading."""
+    groups: dict[int, list[float]] = {}
     for h, dbm in points:
-        acc = sums.setdefault(nearest_bin(h, bin_deg), [0.0, 0])
-        acc[0] += dbm
-        acc[1] += 1
-    return {k: s / n for k, (s, n) in sums.items()}
+        groups.setdefault(nearest_bin(h, bin_deg), []).append(dbm)
+    return {k: level(values, gate_db) for k, values in groups.items()}
 
 
 @dataclass(frozen=True)
@@ -707,10 +797,13 @@ class Result:
 
 
 def analyze(cw: list[tuple[float, float]], acw: list[tuple[float, float]],
-            span: tuple[int, int] | None = None, bin_deg: int = BIN_DEG) -> Result:
-    cw_bins, acw_bins = bin_means(cw, bin_deg), bin_means(acw, bin_deg)
+            span: tuple[int, int] | None = None, bin_deg: int = BIN_DEG,
+            gate_db: float | None = None) -> Result:
+    """gate_db: a deep sweep's (level()). Then a bin heard both ways that one way caught in a gap
+    takes the other way's level, not half of the gap's."""
+    cw_bins, acw_bins = bin_means(cw, bin_deg, gate_db), bin_means(acw, bin_deg, gate_db)
     if cw_bins and acw_bins:  # only bins heard both ways: one way alone carries the lag
-        average = {k: (cw_bins[k] + acw_bins[k]) / 2 for k in set(cw_bins) & set(acw_bins)}
+        average = {k: level([cw_bins[k], acw_bins[k]], gate_db) for k in set(cw_bins) & set(acw_bins)}
     else:
         average = dict(cw_bins or acw_bins)
     best = peak = back = width = None
@@ -772,10 +865,11 @@ def _half_power_edges(smooth: dict[int, float], k: int, bin_deg: int) -> tuple[f
 
 
 def compare(result: Result, reference: int, name: str = "", at_reference: float | None = None,
-            bin_deg: int = BIN_DEG) -> str | None:
+            bin_deg: int = BIN_DEG, gate_db: float | None = None) -> str | None:
     """The best heading against the reported one (a callbook's great-circle heading, say): how far
     apart, and how much stronger. The level at the reported heading is its bin's, averaged with
-    at_reference (dBm read there at rest) when there is one. None without a best heading."""
+    at_reference (dBm read there at rest) when there is one (level(), with a deep sweep's gate_db).
+    None without a best heading."""
     if result.best is None or not result.average:
         return None
     reference %= 360
@@ -784,7 +878,7 @@ def compare(result: Result, reference: int, name: str = "", at_reference: float 
     levels = [v for v in (smooth.get(nearest_bin(reference, bin_deg)), at_reference) if v is not None]
     if not levels:
         return f"{what[0].upper()}{what[1:]} wasn't swept, so it can't be compared."
-    ref_level = sum(levels) / len(levels)
+    ref_level = level(levels, gate_db)
     best_level = smooth.get(nearest_bin(result.best, bin_deg), max(smooth.values()))
     gap = best_level - ref_level
     apart = signed_delta(reference, result.best)

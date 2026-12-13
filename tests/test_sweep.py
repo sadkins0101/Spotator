@@ -264,6 +264,55 @@ def test_the_rest_is_planned_again_after_the_long_way_round():
     assert sweep.plan_work(155, [-205], arcs, []) == ()
 
 
+# ── deep sweep ──
+
+
+def test_deep_rounds_widen_to_the_whole_sector():
+    assert sweep.deep_rounds(45) == (15, 30, 45)
+    assert sweep.deep_rounds(10) == (7, 10)  # never narrower than ±5°
+    assert sweep.deep_rounds(170) == (57, 113, 170)
+
+
+def test_a_deep_sweep_turns_to_the_reported_heading_then_widens_from_it():
+    kw = dict(centre=275, candidates=[-160], reference=275, reference_name="WC6H", turn_first=True)
+    deep = plan_sector(200, 45, deep=True, **kw)
+    plain = plan_sector(200, 45, **kw)
+    assert deep.deep and deep.rounds == (15, 30, 45) and not plain.deep
+    assert deep.span == plain.span == (230, 320)
+    assert [(p.direction, p.waypoints, p.measure) for p in deep.passes] == [
+        (ANY_WAY, (275,), False),
+        (ACW, (260,), False), (CW, (290,), True), (ACW, (260,), True),
+        (ACW, (245,), False), (CW, (305,), True), (ACW, (245,), True),
+        (ACW, (230,), False), (CW, (320,), True), (ACW, (230,), True)]
+    assert [p.label for p in deep.passes[1:5]] == [
+        "Moving to the start, 260°",
+        "±15° (1 of 3): sweeping clockwise to 290°",
+        "±15° (1 of 3): sweeping back anticlockwise to 260°",
+        "Widening to ±30° (2 of 3): moving to 245°"]
+    assert deep.describe() == ("Turn to the reported 275° (WC6H), then a deep sweep: ±15°, ±30° then ±45° "
+                               "around it (230°–320°)")
+    assert 1.8 < deep.estimate_s() / plain.estimate_s() < 2.5  # "about twice as long"
+    assert deep.gate_db == sweep.GATE_DB and plain.gate_db is None
+    assert deep.reference_s == sweep.REFERENCE_DEEP_S and plain.reference_s == sweep.REFERENCE_S
+    assert plan_sector(100, 30, deep=True).describe() == "Deep sweep: ±10°, ±20° then ±30° around 100° (070°–130°)"
+
+
+def test_a_deep_sweep_across_the_stops_finishes_each_round_before_the_next():
+    plan = plan_sector(0, 90, centre=180, candidates=[0], deep=True)
+    assert [a.round for a in plan.arcs] == [0, 1, 1, 2, 2]  # ±30° fits on one side; ±60° and ±90° don't
+    rounds = [plan.arcs[p.arc].round for p in plan.passes if p.measure]
+    assert rounds == sorted(rounds) and set(rounds) == {0, 1, 2}
+    assert plan.describe().endswith(", in two parts either side of the end stops")
+
+
+def test_after_the_long_way_round_a_deep_sweep_still_goes_narrowest_first():
+    arcs = plan_sector(275, 45, deep=True).arcs
+    # Round 2's sweep back and all of round 3 left, at 305° on the anticlockwise side.
+    passes = sweep.plan_work(305, [-55], arcs, [(1, ACW), (2, CW), (2, ACW)])
+    assert [(p.direction, p.waypoints, p.measure, p.arc) for p in passes] == [
+        (ACW, (245,), True, 1), (ACW, (230,), False, None), (CW, (320,), True, 2), (ACW, (230,), True, 2)]
+
+
 def test_which_passes_may_meet_a_stop():
     p = Pass(CW, (160,), True, "")
     assert not sweep.might_meet_stop([100], 100, p)
@@ -485,6 +534,47 @@ def test_the_best_heading_against_the_reported_one():
     assert sweep.compare(res, 100) == "The reported 100° wasn't swept, so it can't be compared."
     assert sweep.compare(analyze([], [], (0, 90)), 45) is None
     assert sweep.bin_noise(res.average) < 1.0
+
+
+def test_a_level_leaves_out_the_gaps_when_asked():
+    assert sweep.level([-80.0, -110.0, -82.0]) == pytest.approx(-90.667, abs=0.01)
+    assert sweep.level([-80.0, -110.0, -82.0], 6) == pytest.approx(-81)
+    assert sweep.level([-105.0, -104.0], 6) == pytest.approx(-104.5)  # never heard: the noise floor
+
+
+def test_a_deep_sweeps_gated_levels_arent_fooled_by_a_signal_that_comes_and_goes():
+    """Every pass crosses the beam half in gaps (the noise floor), like CW: the plain mean shrinks the beam
+    and the gap to the reported heading; the gated level gets both right."""
+
+    def narrow(heading: float) -> float:  # 30° wide at -3 dB, best at 258°
+        return -70 - 3 * (circular_distance(heading, 258) / 15) ** 2
+
+    def keyed(lo: int, length: int, direction: int, phase: int, rng) -> list[tuple[float, float]]:
+        pts = []
+        for i in range(length // 2 + 1):
+            h = (lo + direction * i * 2) % 360
+            on = (i + phase) % 8 < 4
+            pts.append((h, narrow(h) + rng.uniform(-0.5, 0.5) if on else -105 + rng.uniform(-1, 1)))
+        return pts
+
+    rng = random.Random(2)
+    cw: list[tuple[float, float]] = []
+    acw: list[tuple[float, float]] = []
+    for n, half in enumerate((15, 30, 45)):
+        cw += keyed(275 - half, 2 * half, CW, 6 * n, rng)
+        acw += keyed(275 + half, 2 * half, ACW, 6 * n + 3, rng)
+    plain = analyze(cw, acw, (230, 320))
+    gated = analyze(cw, acw, (230, 320), gate_db=sweep.GATE_DB)
+    assert plain.peak_dbm < -75 and plain.width_deg < 15  # dragged down, and the beam looks narrow
+    assert circular_distance(gated.best, 258) <= 2
+    assert gated.peak_dbm == pytest.approx(-70, abs=1)
+    assert gated.width_deg == pytest.approx(30, abs=3)
+    assert "7 dB stronger than at 275°" in sweep.compare(plain, 275, "WC6H")
+    text = sweep.compare(gated, 275, "WC6H", gate_db=sweep.GATE_DB)
+    assert re.fullmatch(r"Best 25\d°, 1\d° anticlockwise of the reported 275° \(WC6H\), 4 dB stronger "
+                        r"than at 275°\.", text), text
+    # The reading at rest there, caught in a gap, doesn't pull the reported heading's level down.
+    assert sweep.compare(gated, 275, "WC6H", at_reference=-105, gate_db=sweep.GATE_DB) == text
 
 
 def test_no_readings_no_best():

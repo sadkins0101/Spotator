@@ -47,12 +47,16 @@ class FakeTci:
     """Sends rx_smeter for trx 0 (the beam on a carrier at `best`) and trx 1 (flat), like AetherSDR.
 
     The level is taken from the heading `lag_s` ago, standing in for the
-    meter's throttle and AGC.
+    meter's throttle and AGC. gaps: (on, off) sim seconds, a signal that comes
+    and goes, like CW: while it's off, the meter reads the noise floor.
     """
 
-    def __init__(self, rotator, clock: ScaledClock, best: float, lag_s: float = 0.4, noise: float = 1.0) -> None:
+    NOISE_FLOOR = -105
+
+    def __init__(self, rotator, clock: ScaledClock, best: float, lag_s: float = 0.4, noise: float = 1.0,
+                 gaps: tuple[float, float] | None = None) -> None:
         self.rotator, self.clock, self.best = rotator, clock, best
-        self.lag_s, self.noise = lag_s, noise
+        self.lag_s, self.noise, self.gaps = lag_s, noise, gaps
         self.quiet = threading.Event()
         self.done = threading.Event()
         self.received: list[str] = []
@@ -68,6 +72,8 @@ class FakeTci:
             history.append((now, self.rotator.heading()))
             lagged = next((h for t, h in reversed(history) if t <= now - self.lag_s), history[0][1])
             level = -70 + pattern(lagged, self.best) + self._rng.uniform(-self.noise, self.noise)
+            if self.gaps is not None and now % sum(self.gaps) >= self.gaps[0]:
+                level = self.NOISE_FLOOR + self._rng.uniform(-self.noise, self.noise)
             if not self.quiet.is_set():
                 try:
                     ws.send(f"rx_smeter:0,{int(round(level))};rx_smeter:1,-101;")
@@ -92,14 +98,15 @@ class FakeTci:
 
 
 class Rig:
-    def __init__(self, scale: float = 10.0, best: float = 130.0, **sim_config) -> None:
+    def __init__(self, scale: float = 10.0, best: float = 130.0, gaps: tuple[float, float] | None = None,
+                 **sim_config) -> None:
         self.clock = ScaledClock(scale)
         cfg = dict(ARCO)
         cfg.update(sim_config)
         self.loop = asyncio.new_event_loop()
         self.sim = Gs232aSimulator(SimConfig(**cfg), clock=self.clock)
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
-        self.tci = FakeTci(self.sim.rotator, self.clock, best)
+        self.tci = FakeTci(self.sim.rotator, self.clock, best, gaps=gaps)
         self.scale = scale
 
     def __enter__(self) -> Rig:

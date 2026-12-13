@@ -163,3 +163,28 @@ def test_sweep_each_clicked_spot_is_off_by_default_and_remembered():
     w.close()
     assert SweepWindow(Sweeper(link), link).sweeps_clicks
     assert str(settings.store().value("sweep/on_click")).lower() == "true"
+
+
+def test_deep_sweep_is_off_by_default_remembered_and_planned():
+    from spotator import settings
+
+    link = RotatorLink()
+    w = SweepWindow(Sweeper(link, clock=Clock()), link, reported=lambda: (275, "WC6H"))
+    w.show()
+    assert not w.deep_box.isChecked() and not w.deep
+    assert "come and go" in w.deep_box.text() and "twice as long" in w.deep_box.toolTip()
+    link.connected, link.heading = True, 210
+    w.sector_radio.setChecked(True)
+    w.width_spin.setValue(45)
+    w.deep_box.setChecked(True)
+    assert str(settings.store().value("sweep/deep")).lower() == "true"
+    assert w.plan().deep and w.plan().rounds == (15, 30, 45)
+    assert w.preview.text().startswith(
+        "Turn to the reported 275° (WC6H), then a deep sweep: ±15°, ±30° then ±45° around it (230°–320°): about ")
+    assert "then sweeps ±15°, ±30° then ±45° around it" in w.on_click_note.text()
+    w.circle_radio.setChecked(True)
+    assert not w.plan().deep  # a full circle is swept the ordinary way
+    assert w.deep_box.isEnabled()  # it still applies to each clicked spot's sweep
+    link.connected, link.heading = False, None
+    w.close()
+    assert SweepWindow(Sweeper(link), link).deep

@@ -20,6 +20,10 @@ planned for the side of the overlap the rotator is on. When the controller
 goes the long way round anyway, the sweep follows it (sweep.PassWatch), drops
 what it read on the way, and plans the rest again from where it arrives, at
 most once for each pass and MAX_DETOURS times in all.
+
+A deep sweep (plan.deep) reads the reported heading for longer and takes its
+levels with plan.gate_db (sweep.level), leaving out the gaps in a signal that
+comes and goes; its rounds, narrowest first, are in the plan itself.
 """
 
 from __future__ import annotations
@@ -226,7 +230,7 @@ class Sweeper(QObject):
         elif isinstance(action, sweep.Arrived):
             p = self._passes[self._index]
             if p.reference:
-                self._reference_until = now + sweep.REFERENCE_S
+                self._reference_until = now + self.plan.reference_s
                 self._reference_readings = []
                 self._last_meter = max(self._last_meter, now)
                 self._say(f"At the reported heading {p.end:03d}°{self._name()}: reading the signal there…")
@@ -248,7 +252,8 @@ class Sweeper(QObject):
         if not readings:
             self.abort("no S-meter readings at the reported heading")
             return
-        self.reference_dbm = sum(readings) / len(readings)
+        assert self.plan is not None
+        self.reference_dbm = sweep.level(readings, self.plan.gate_db)
         self._next_pass()
 
     def _name(self) -> str:
@@ -297,7 +302,8 @@ class Sweeper(QObject):
         text += "."
         assert self.plan is not None
         if self.plan.reference is not None:
-            versus = sweep.compare(result, self.plan.reference, self.plan.reference_name, self.reference_dbm)
+            versus = sweep.compare(result, self.plan.reference, self.plan.reference_name, self.reference_dbm,
+                                   gate_db=self.plan.gate_db)
             if versus:
                 text += " " + versus
         if result.at_edge:
@@ -325,7 +331,9 @@ class Sweeper(QObject):
         acw: list[tuple[float, float]] = []
         for d in self._data:
             (cw if d.direction == sweep.CW else acw).extend(sweep.place(d))
-        return sweep.analyze(cw, acw, self.plan.span if self.plan else None)
+        if self.plan is None:
+            return sweep.analyze(cw, acw)
+        return sweep.analyze(cw, acw, self.plan.span, gate_db=self.plan.gate_db)
 
     def _say(self, text: str) -> None:
         self.status = text

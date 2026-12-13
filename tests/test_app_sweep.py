@@ -19,6 +19,7 @@ from spotator.tci import SpotClick
 SCALE = 14
 REPORTED = 275
 TRUE_BEST = 258
+NOISE_FLOOR = -105.0
 
 
 def level(heading: float) -> float:
@@ -35,7 +36,9 @@ def sweeping(window_factory, monkeypatch):  # noqa: F811
     monkeypatch.setitem(RECORDS, "W6CALL", record("W6CALL", round(lat, 4), round(lon, 4)))
     made = []
 
-    def make(azimuth: float = 210.0, mech_start: float | None = None):
+    def make(azimuth: float = 210.0, mech_start: float | None = None, gaps: tuple[float, float] | None = None,
+             deep: bool = False):
+        """gaps: (on, off) sim seconds, a signal that comes and goes like CW: the noise floor while off."""
         clock = ScaledClock(SCALE)
         loop = asyncio.new_event_loop()
         sim = Gs232aSimulator(SimConfig(**dict(ARCO, azimuth=azimuth, mech_start=mech_start)), clock=clock)
@@ -43,6 +46,7 @@ def sweeping(window_factory, monkeypatch):  # noqa: F811
         thread.start()
         asyncio.run_coroutine_threadsafe(sim.start(), loop).result(5)
         settings.store().setValue("sweep/on_click", True)
+        settings.store().setValue("sweep/deep", deep)
         w = window_factory()  # no rotator yet: its clock is set first
         link = w.rotator
         link._mono = clock
@@ -51,9 +55,15 @@ def sweeping(window_factory, monkeypatch):  # noqa: F811
         w.sweeper.TICK_MS = max(5, int(100 / SCALE))
         w.sweeper._still_since = clock()
         rng = random.Random(3)
+
+        def read() -> None:
+            now = clock()
+            on = gaps is None or now % sum(gaps) < gaps[0]
+            dbm = level(sim.rotator.heading()) if on else NOISE_FLOOR
+            w.sweeper.meter(0, dbm + rng.uniform(-0.3, 0.3), now)
+
         meter = QTimer(w)
-        meter.timeout.connect(lambda: w.sweeper.meter(0, level(sim.rotator.heading()) + rng.uniform(-0.3, 0.3),
-                                                      clock()))
+        meter.timeout.connect(read)
         meter.start(max(5, int(200 / SCALE)))
         w.sweeper.active_slice(0, "A")
         link.connect_to("127.0.0.1", sim.lan_port)
@@ -139,3 +149,23 @@ def test_with_the_box_off_a_click_turns_as_before(sweeping):
     assert wait_until(lambda: "M275" in sim.commands(), 3000)
     wait_until(lambda: False, 300)
     assert not w.sweeper.running and turns(sim) == ["M275"]
+
+
+def test_a_deep_sweep_widens_from_the_reported_heading_and_isnt_fooled_by_gaps(sweeping):
+    """A CW-like signal, on for a second and off for a second: the deep sweep crosses the middle most often
+    and takes each heading's level while the signal was there."""
+    w, sim = sweeping(azimuth=210, mech_start=-150, gaps=(1.0, 1.0), deep=True)
+    assert w._sweeps_clicks()
+    w._on_spot_click(SpotClick("W6CALL", 14_025_000))
+    assert wait_until(lambda: w.sweeper.running, 3000), w.turn_note.text()
+    assert w.sweeper.plan.deep and w.sweeper.plan.rounds == (15, 30, 45)
+    assert wait_until(lambda: not w.sweeper.running, int(260 / SCALE * 1000)), w.statuses
+    assert turns(sim) == ["M275", "M260", "M290", "M260", "M245", "M305", "M245", "M230", "M320", "M230"]
+    assert "±15° (1 of 3): sweeping clockwise to 290°…" in w.statuses
+    assert "Widening to ±45° (3 of 3): moving to 230°…" in w.statuses
+    assert w.sweeper.reference_dbm == pytest.approx(level(REPORTED), abs=1.5)  # heard there, gaps left out
+    res = w.sweeper.result
+    assert w.sweeper.status.startswith("Done. Best heading 2"), w.statuses
+    assert sweep.circular_distance(res.best, TRUE_BEST) <= 4, res.best
+    assert res.peak_dbm == pytest.approx(-70, abs=1.5)  # the signal's level, not dragged down by the gaps
+    assert "S" not in sim.commands()
