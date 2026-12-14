@@ -58,6 +58,8 @@ class Sweeper(QObject):
         """The finished (or stopped) sweep's result, kept for the plot and Turn to best."""
         self.change: sweep.Change | None = None
         self.turn_offset = 0
+        self.warnings: list[str] = []
+        """What a finished sweep's result should be read with: a peak maybe outside it, a detour."""
         """The link's turn offset when the sweep started (a new one ends it, so it holds throughout)."""
         """A finished sweep's best heading against where it started (plan.initial); None if stopped."""
         self.status = ""
@@ -136,6 +138,7 @@ class Sweeper(QObject):
             return False
         self.plan, self.trx, self.result, self.change = plan, trx, None, None
         self.turn_offset = self.link.offset
+        self.warnings = []
         self._data = []
         self._index = 0
         self._passes = list(plan.passes)
@@ -321,14 +324,17 @@ class Sweeper(QObject):
             if versus:
                 text += " " + versus
         if result.at_edge:
-            text += " The beam doesn't fall away on both sides inside the sector, so the peak may be outside it: " \
-                    "try a wider sweep."
+            self.warnings.append("The beam doesn't fall away on both sides inside the sector, so the peak may be "
+                                 "outside it: try a wider sweep.")
+            text += " " + self.warnings[-1]
         self.change = sweep.change_from(result, self.plan.initial,
                                         self.reference_dbm if self.plan.turns_first else None,
                                         gate_db=self.plan.gate_db)
         if self._detours:
-            text += (" The rotator went the long way round at an end stop" +
-                     (" once" if self._detours == 1 else f" {self._detours} times") + "; the sweep carried on.")
+            self.warnings.append("The rotator went the long way round at an end stop" +
+                                 (" once" if self._detours == 1 else f" {self._detours} times") +
+                                 "; the sweep carried on.")
+            text += " " + self.warnings[-1]
         self._end(text)
 
     def _end(self, text: str) -> None:

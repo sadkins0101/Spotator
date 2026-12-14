@@ -1026,9 +1026,11 @@ class OffsetAdvice:
     suggest: int | None
     """The turn offset to use in Spotator; None to leave it as it is."""
     text: str
-    """A line or two for the window."""
+    """In full, for a tooltip."""
     detail: str
     """Why, for its tooltip."""
+    short: str = ""
+    """One line for the window."""
 
 
 OFFSET_WHY = ("A best heading that's off the reported one by the same amount every way round points to the "
@@ -1048,11 +1050,13 @@ def offset_advice(records: list[Record], current: int = 0) -> OffsetAdvice | Non
         return None
     mine = [r for r in records if r.turn_offset == current]
     n = len(mine)
+    in_use = f"Turn offset {current:+d}° in use" if current else "Turn offset"
     if not mine:
         text = (f"Checking the {current:+d}° turn offset: no sweeps with it yet. Each sweep around a spot "
                 "checks it." if current else
                 "Turn offset: none in use, and no sweeps made without one yet.")
-        return OffsetAdvice(0, float(current), 0, 0.0, None, text, OFFSET_WHY)
+        short = f"{in_use}: no sweeps with it yet." if current else "Turn offset: none, and no sweeps without one yet."
+        return OffsetAdvice(0, float(current), 0, 0.0, None, text, OFFSET_WHY, short)
     # How far off the reported heading the best one was, with the offset in use.
     misses = sorted(signed_delta(r.reported, r.best) for r in mine)
     miss = misses[n // 2] if n % 2 else (misses[n // 2 - 1] + misses[n // 2]) / 2
@@ -1069,26 +1073,36 @@ def offset_advice(records: list[Record], current: int = 0) -> OffsetAdvice | Non
     lead = f"Checking the {current:+d}° turn offset: over {sweeps} with it" if current else \
         f"Turn offset: over {sweeps}"
     change = "A change" if current else "One"
+    typically = "on the reported heading" if round(miss) == 0 else f"{abs(miss):.0f}° {way}"
 
-    def advice(text: str, suggest: int | None = None, why: str = OFFSET_WHY) -> OffsetAdvice:
-        return OffsetAdvice(n, miss + current, agree, span, suggest, text, why)
+    def advice(text: str, short: str, suggest: int | None = None, why: str = OFFSET_WHY) -> OffsetAdvice:
+        return OffsetAdvice(n, miss + current, agree, span, suggest, text, why, f"{in_use}: {short}")
 
     if n < OFFSET_MIN_SWEEPS or span < OFFSET_MIN_SPAN_DEG:
+        if n >= OFFSET_MIN_SWEEPS:
+            short = f"{n} sweeps, all from about one direction."
+        elif current and close:
+            short = f"holds so far ({n} of {OFFSET_MIN_SWEEPS} sweeps)."
+        else:
+            short = f"{n} of {OFFSET_MIN_SWEEPS} sweeps, best typically {typically}."
         if current and close:
-            return advice(f"{lead} so far, {found}. It holds so far.")
+            return advice(f"{lead} so far, {found}. It holds so far.", short)
         return advice(f"{lead} so far, {found}. {change} is suggested once {OFFSET_MIN_SWEEPS} sweeps from "
-                      f"directions at least {OFFSET_MIN_SPAN_DEG}° apart mostly agree.")
+                      f"directions at least {OFFSET_MIN_SPAN_DEG}° apart mostly agree.", short)
     head = f"{lead} from directions up to {span:.0f}° apart, {found}."
     if agree < OFFSET_MAJORITY * n:
         return advice(f"{head} They don't mostly agree, so {'no change' if current else 'none'} is suggested.",
+                      f"{n} sweeps disagree, so {'no change' if current else 'none'} is suggested.",
                       why="Best headings that differ from one station to the next are more likely the paths or "
                           "the beam's width than the rotator.")
     if close:
-        return advice(f"{head} It holds." if current else f"{head} That's close enough: none needed.")
+        return advice(f"{head} It holds." if current else f"{head} That's close enough: none needed.",
+                      f"holds over {n} sweeps." if current else f"{n} sweeps agree: none needed.")
     if not current:
-        return advice(f"{head} Suggested: {fix:+d}° in Spotator.", fix)
+        return advice(f"{head} Suggested: {fix:+d}° in Spotator.", f"{n} sweeps agree on {fix:+d}°.", fix)
     instead = "no turn offset (0°)" if fix == 0 else f"{fix:+d}° in Spotator"
-    return advice(f"{head} Suggested: {instead}, in place of {current:+d}°.", fix)
+    return advice(f"{head} Suggested: {instead}, in place of {current:+d}°.",
+                  f"{n} sweeps with it agree on {fix:+d}° now.", fix)
 
 
 def bin_noise(average: dict[int, float], bin_deg: int = BIN_DEG) -> float:

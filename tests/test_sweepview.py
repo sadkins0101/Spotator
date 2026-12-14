@@ -158,7 +158,7 @@ def test_sweep_each_clicked_spot_is_off_by_default_and_remembered():
     w.show()
     assert not w.on_click_box.isChecked() and not w.sweeps_clicks
     w._refresh()
-    assert "turns to its reported heading, reads the signal there, then sweeps ±" in w.on_click_note.text()
+    assert "turns to its reported heading, reads the signal there, then sweeps ±" in w.on_click_box.toolTip()
     w.on_click_box.setChecked(True)
     w.close()
     assert SweepWindow(Sweeper(link), link).sweeps_clicks
@@ -172,7 +172,8 @@ def test_deep_sweep_is_off_by_default_remembered_and_planned():
     w = SweepWindow(Sweeper(link, clock=Clock()), link, reported=lambda: (275, "WC6H"))
     w.show()
     assert not w.deep_box.isChecked() and not w.deep
-    assert "come and go" in w.deep_box.text() and "twice as long" in w.deep_box.toolTip()
+    assert w.deep_box.text() == "Deep sweep"
+    assert "comes and goes" in w.deep_box.toolTip() and "twice as long" in w.deep_box.toolTip()
     link.connected, link.heading = True, 210
     w.sector_radio.setChecked(True)
     w.width_spin.setValue(45)
@@ -181,7 +182,7 @@ def test_deep_sweep_is_off_by_default_remembered_and_planned():
     assert w.plan().deep and w.plan().rounds == (15, 30, 45)
     assert w.preview.text().startswith(
         "Turn to the reported 275° (WC6H), then a deep sweep: ±15°, ±30° then ±45° around it (230°–320°): about ")
-    assert "then sweeps ±15°, ±30° then ±45° around it" in w.on_click_note.text()
+    assert "then sweeps ±15°, ±30° then ±45° around it" in w.on_click_box.toolTip()
     w.circle_radio.setChecked(True)
     assert not w.plan().deep  # a full circle is swept the ordinary way
     assert w.deep_box.isEnabled()  # it still applies to each clicked spot's sweep
@@ -191,30 +192,45 @@ def test_deep_sweep_is_off_by_default_remembered_and_planned():
 
 
 def test_a_finished_sweeps_result_and_the_turn_offset_line():
-    from spotator.sweepview import load_history, save_history
+    from spotator.sweepview import HINT, load_history, save_history
 
     link = RotatorLink()
     sweeper = Sweeper(link)
     w = SweepWindow(sweeper, link)
     w.show()
-    assert w.hint.isVisibleTo(w) and not w.summary.isVisibleTo(w) and not w.history_note.isVisibleTo(w)
+    assert not w.summary.isVisibleTo(w) and not w.history_note.isVisibleTo(w)
+    assert w.start_button.toolTip() == HINT  # the hint, out of the plot's way
     res = a_result()
     sweeper.plan = sweep.plan_sector(res.best, 45, centre=275, reference=275, reference_name="W6CALL",
                                      turn_first=True)
     sweeper.result = res
     sweeper.reference_dbm = -80.0  # read at 275° before the sweep
     sweeper.change = sweep.change_from(res, 275, -80.0)
+    sweeper.status = "Done. Best heading 100°, -70 dBm; -3 dB beamwidth 40°."
     save_history([sweep.Record(1.0, "A1", 275, 258, 3.0, False)])
-    w._on_finished("Done.")
-    assert w.summary.isVisibleTo(w) and not w.hint.isVisibleTo(w)
-    assert f"dB at {res.best:03d}°" in w.summary.text() and "(reported for W6CALL)" in w.summary.text()
+    w._on_finished(sweeper.status)
+    # The headline and one line, the rest in the tooltip; the status line only for warnings.
+    assert w.summary.isVisibleTo(w) and not w.status.isVisibleTo(w)
+    assert f"dB at {res.best:03d}°" in w.summary.text()
+    assert "vs -80 dBm at 275° (reported, W6CALL) · beamwidth" in w.summary.text()
+    assert "(reported for W6CALL)" in w.summary.toolTip() and w.summary.toolTip().endswith(sweeper.status)
+    assert w.status.toolTip() == sweeper.status
     assert len(load_history()) == 2  # this one kept too
-    assert w.history_note.isVisibleTo(w) and "over 2 sweeps so far" in w.history_note.text()
-    assert "Use " not in w.history_note.text() and w.history_note.toolTip() == sweep.OFFSET_WHY
+    assert w.history_note.isVisibleTo(w)
+    assert w.history_note.text().startswith("Turn offset: 2 of 5 sweeps, best typically ")
+    assert "Use " not in w.history_note.text() and "Forget sweeps" in w.history_note.text()
+    assert "over 2 sweeps so far" in w.history_note.toolTip() and sweep.OFFSET_WHY in w.history_note.toolTip()
     w._on_link("forget")
     assert load_history() == [] and not w.history_note.isVisibleTo(w)
-    # A new sweep puts the hint back (start() clears the last result before it says it's running).
+    # A warning stays on show.
+    sweeper.warnings = ["The rotator went the long way round at an end stop once; the sweep carried on."]
+    w._show_result()
+    assert w.status.isVisibleTo(w) and w.status.text() == sweeper.warnings[0]
+    # Turn to Best's message shows too.
+    w._say("Turning to the best heading, 100°.")
+    assert w.status.isVisibleTo(w)
+    # A new sweep clears the result (start() clears it before it says it's running).
     sweeper.change = None
     sweeper.runningChanged.emit(True)
-    assert w.hint.isVisibleTo(w) and not w.summary.isVisibleTo(w)
+    assert not w.summary.isVisibleTo(w) and w.status.isVisibleTo(w)
     w.close()

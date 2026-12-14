@@ -629,6 +629,9 @@ def test_a_turn_offset_is_suggested_once_most_sweeps_from_several_directions_agr
     spread = [record(275, 258), record(40, 22), record(120, 104), record(200, 182), record(330, 340)]
     advice = sweep.offset_advice(spread)
     assert advice.suggest == -17 and advice.agree == 4 and advice.typical_deg == -17
+    assert advice.short == "Turn offset: 5 sweeps agree on -17°."
+    assert one.short == "Turn offset: 1 of 5 sweeps, best typically 17° anticlockwise."
+    assert narrow.short == "Turn offset: 5 sweeps, all from about one direction."
     assert advice.text == ("Turn offset: over 5 sweeps from directions up to 160° apart, the best heading was "
                            "typically 17° anticlockwise of the reported one, 4 within 10° of that. "
                            "Suggested: -17° in Spotator.")
@@ -670,6 +673,9 @@ def test_with_a_turn_offset_in_use_only_the_sweeps_made_with_it_check_it():
     slipped = [record(r, (r + 8) % 360, turn_offset=-17) for r in (275, 40, 120, 200, 330)]
     advice = sweep.offset_advice(before + slipped, current=-17)
     assert advice.suggest == -9 and advice.text.endswith("Suggested: -9° in Spotator, in place of -17°.")
+    assert advice.short == "Turn offset -17° in use: 5 sweeps with it agree on -9° now."
+    assert fresh.short == "Turn offset -17° in use: no sweeps with it yet."
+    assert one.short == "Turn offset -17° in use: holds so far (1 of 5 sweeps)."
     # ... or all the way back: take it off.
     back = [record(r, (r + 17) % 360, turn_offset=-17) for r in (275, 40, 120, 200, 330)]
     advice = sweep.offset_advice(back, current=-17)

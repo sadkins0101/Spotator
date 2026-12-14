@@ -36,7 +36,7 @@ HINT = ("A steady carrier, such as a beacon or a broadcast station, gives the cl
         "that comes and goes, tick Deep sweep. Leave the slice alone while the sweep runs. A strong signal off "
         "the back shows up as a second lobe. Stop or Esc stops the rotator. While a sweep runs, spot clicks "
         "don't turn it, unless each clicked spot is swept: then the latest click's sweep takes over.")
-DEEP_TIP = ("For a signal that comes and goes, such as CW or a contest station listening between calls, "
+DEEP_TIP = ("Deep sweep: for a signal that comes and goes, such as CW or a contest station listening between calls, "
             "where one pass can cross the best heading in a gap and miss it.\n\n"
             "It sweeps a narrow window around the middle first, then wider ones out to the full sector "
             "(±15°, ±30° then ±45° for ±45°), each both ways, so the headings near the middle are crossed "
@@ -95,7 +95,7 @@ class PolarPlot(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setMinimumSize(260, 240)
+        self.setMinimumSize(320, 320)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._theme = themes.DARK
         self._result: sweep.Result | None = None
@@ -304,19 +304,19 @@ class SweepWindow(QDialog):
         layout.addLayout(row)
         row = QHBoxLayout()
         row.addWidget(self.circle_radio)
-        row.addStretch(1)
-        layout.addLayout(row)
-        self.deep_box = QCheckBox("Deep sweep, for signals that come and go (CW, contests)")
+        row.addSpacing(12)
+        self.deep_box = QCheckBox("Deep sweep")
         self.deep_box.setToolTip(DEEP_TIP)
         self.deep_box.setChecked(_flag(store.value("sweep/deep", False)))
-        layout.addWidget(self.deep_box)
+        row.addWidget(self.deep_box)
+        row.addSpacing(12)
         self.on_click_box = QCheckBox("Sweep each clicked spot")
         self.on_click_box.setChecked(_flag(store.value("sweep/on_click", False)))
-        layout.addWidget(self.on_click_box)
-        self.on_click_note = WrappedLabel("")
-        self.on_click_note.setStyleSheet(NOTE_STYLE)
-        layout.addWidget(self.on_click_note)
+        row.addWidget(self.on_click_box)
+        row.addStretch(1)
+        layout.addLayout(row)
         self.preview = WrappedLabel("")
+        self.preview.setStyleSheet(NOTE_STYLE)
         layout.addWidget(self.preview)
 
         self.plot = PolarPlot()
@@ -336,12 +336,10 @@ class SweepWindow(QDialog):
         self.history_note.linkActivated.connect(self._on_link)
         self.history_note.hide()
         layout.addWidget(self.history_note)
-        self.hint = WrappedLabel(HINT)
-        self.hint.setStyleSheet(NOTE_STYLE)
-        layout.addWidget(self.hint)
 
         row = QHBoxLayout()
         self.start_button = QPushButton("Start Sweep")
+        self.start_button.setToolTip(HINT)
         self.stop_button = QPushButton("Stop")
         self.stop_button.setToolTip("Stop the rotator (Esc)")
         self.best_button = QPushButton("Turn to Best")
@@ -363,7 +361,7 @@ class SweepWindow(QDialog):
         self.around_box.activated.connect(self._remember)
         self.on_click_box.toggled.connect(self._remember)
         self.deep_box.toggled.connect(self._remember)
-        sweeper.statusChanged.connect(self.status.setText)
+        sweeper.statusChanged.connect(self._say)
         sweeper.runningChanged.connect(lambda _on: self._refresh())
         sweeper.runningChanged.connect(lambda on: self._show_result() if on else None)
         sweeper.finished.connect(self._on_finished)
@@ -374,7 +372,7 @@ class SweepWindow(QDialog):
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._refresh)
         self._timer.start(self.REFRESH_MS)
-        self.resize(560, 720)
+        self.resize(600, 820)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -441,7 +439,7 @@ class SweepWindow(QDialog):
         if why is None and plan is None:
             why = "Waiting for the rotator's heading."
         if why is not None:
-            self.status.setText(why)
+            self._say(why)
             return
         assert plan is not None and trx is not None
         self.sweeper.start(plan, trx)
@@ -458,12 +456,17 @@ class SweepWindow(QDialog):
         if res is None or res.best is None or self.sweeper.running:
             return
         if self.link.turn_to(res.best):
-            self.status.setText(f"Turning to the best heading, {res.best:03d}°.")
+            self._say(f"Turning to the best heading, {res.best:03d}°.")
         else:
-            self.status.setText("The rotator isn't connected.")
+            self._say("The rotator isn't connected.")
 
     def set_theme(self, theme: themes.MapTheme) -> None:
         self.plot.set_theme(theme)
+
+    def _say(self, text: str) -> None:
+        """The status line: hidden when there's nothing to say, so the plot gets the room."""
+        self.status.setText(text)
+        self.status.setVisible(bool(text))
 
     # ── the result ──
     def _on_finished(self, _text: str) -> None:
@@ -487,28 +490,39 @@ class SweepWindow(QDialog):
         save_history(records)
 
     def _show_result(self) -> None:
-        """The change from the starting heading, big, with the offset so far below; the hint otherwise."""
-        c, plan = self.sweeper.change, self.sweeper.plan
-        if c is None or plan is None or self.sweeper.running:
+        """The change from the starting heading, big, with one line under it and the turn offset's below
+        that; the full text in their tooltips. Nothing while a sweep runs, or after one that didn't finish."""
+        c, plan, res = self.sweeper.change, self.sweeper.plan, self.sweeper.result
+        if c is None or plan is None or res is None or self.sweeper.running:
             for label in (self.summary, self.history_note):
                 label.hide()
-            self.hint.show()
+            self.status.setToolTip("")
+            self.status.setVisible(bool(self.status.text()))
             return
-        if plan.turns_first:
-            what = " (reported" + (f" for {plan.reference_name}" if plan.reference_name else "") + ")"
-        else:
-            what = " (the antenna's)"
+        name = plan.reference_name if plan.turns_first else None
+        what = (" (reported" + (f" for {name}" if name else "") + ")") if plan.turns_first else " (the antenna's)"
         headline, detail = sweep.describe_change(c, what)
+        where = (f" (reported, {name})" if name else " (reported)") if plan.turns_first else " (antenna)"
+        parts = [f"{c.best_dbm:.0f} dBm, at the starting heading{where}" if c.same else
+                 f"vs {c.start_dbm:.0f} dBm at {c.start:03d}°{where}"]
+        if c.as_good and not c.same:
+            parts.append("within the scatter")
+        if res.width_deg is not None:
+            parts.append(f"beamwidth {res.width_deg:.0f}°")
         if off := self.sweeper.turn_offset:
             best = c.start if c.same else c.best  # the one the headline names
+            parts.append(f"rotator at {(best + off) % 360:03d}°")
             detail += (f" With the {off:+d}° turn offset in use, the rotator itself was at {(best + off) % 360:03d}° "
                        f"for {best:03d}°.")
         size = self.font().pointSizeF() * 1.5
         self.summary.setText(f'<span style="font-size:{size:.0f}pt; font-weight:700">{html.escape(headline, quote=False)}'
-                             f"</span><br>{html.escape(detail, quote=False)}")
+                             f"</span><br>{html.escape(' · '.join(parts), quote=False)}")
+        self.summary.setToolTip(f"{detail}\n\n{self.sweeper.status}")
         self.summary.show()
+        # The status line said it all in full: keep only what the result must be read with.
+        self.status.setToolTip(self.sweeper.status)
+        self._say(" ".join(self.sweeper.warnings))
         self._show_history()
-        self.hint.hide()
 
     def _show_history(self) -> None:
         self.advice = sweep.offset_advice(load_history(), self.link.offset)
@@ -518,11 +532,11 @@ class SweepWindow(QDialog):
         links = []
         if self.advice.suggest is not None:
             fix = self.advice.suggest
-            label = f"Use {fix:+d}° in Spotator" if fix else "Take the turn offset off"
+            label = f"Use {fix:+d}°" if fix else "Take it off"
             links.append(f'<a href="use">{label}</a>')
-        links.append('<a href="forget">Forget these sweeps</a>')
-        self.history_note.setText(f"{html.escape(self.advice.text, quote=False)} " + " · ".join(links))
-        self.history_note.setToolTip(self.advice.detail)
+        links.append('<a href="forget">Forget sweeps</a>')
+        self.history_note.setText(f"{html.escape(self.advice.short, quote=False)} " + " · ".join(links))
+        self.history_note.setToolTip(f"{self.advice.text}\n\n{self.advice.detail}")
         self.history_note.show()
 
     def _on_offset(self, degrees: int) -> None:
@@ -586,8 +600,8 @@ class SweepWindow(QDialog):
         note = (f"A spot clicked in AetherSDR or on the map turns to its reported heading, reads the signal "
                 f"there, then sweeps {widths} around it, in place of Turn automatically. "
                 "A newer click takes over; a spot with no heading never moves the rotator.")
-        if self.on_click_note.text() != note:
-            self.on_click_note.setText(note)
+        if self.on_click_box.toolTip() != note:
+            self.on_click_box.setToolTip(note)
         span = plan.span if plan is not None else (preview.span if preview is not None else None)
         self.plot.set_data(self.sweeper.live(), span)
 
