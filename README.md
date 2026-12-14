@@ -150,11 +150,19 @@ The end stops of the tested ARCO's 450° rotator are near south, where headings 
 
 ### Turn offset
 
-If the beam is always best some way off the heading the rotator says (the antenna clamped to the mast a little off, the controller calibrated a little out), the sweeps show it. Each finished sweep around a spot's reported heading, with its best heading inside the sector, is kept (the last 30): the call, the reported heading, the best one. Below the result, a line says where the rotator was typically best against the reported heading so far, and how many sweeps agree.
+If the beam is always best some way off the heading the rotator says (the antenna clamped to the mast a little off, the controller calibrated a little out), the sweeps show it. Each finished sweep around a spot's reported heading, with its best heading inside the sector, is kept (the last 30): the call, the reported heading, the best one, and the turn offset in use. Below the result, a line says where the best heading typically was against the reported one, and how many sweeps agree.
 
 Once at least 5 sweeps, from directions at least 60° apart, mostly agree (two in three within 10° of the typical one), it suggests a **turn offset** in Spotator, such as −17°, with **Use −17° in Spotator** to take it. One direction alone, or sweeps that disagree, point to the paths or the beam's width rather than the rotator, so then it suggests nothing. Under 5° isn't worth one. **Forget these sweeps** starts the count again.
 
-With a turn offset, Spotator adds it to every turn it sends and takes it off every heading it reads, so every heading in Spotator is where the beam points: a turn to 275° with −17° sends the rotator to 258°. The main window shows the offset and the rotator's own heading under the big one. The controller's own display, the ARCO's screen, and other programs connected to it (AetherSDR's rotator tile, say) still show the rotator's own heading. Set it, change it or take it off (0) in Settings → Turning; changing it ends a running sweep. Spotator never changes the controller's settings. If your controller has a heading offset of its own, you could set it there instead and leave Spotator's at 0.
+With a turn offset, Spotator adds it to every turn it sends and takes it off every heading it reads, so every heading in Spotator is where the beam points: a turn to 275° with −17° sends the rotator to 258°. Set it by hand, change it or take it off (0) in Settings → Turning; the sign is what's added to get the rotator's heading. Changing it ends a running sweep. Spotator never changes the controller's settings. If your controller has a heading offset of its own, you could set it there instead and leave Spotator's at 0.
+
+When one is in use, Spotator says so:
+
+- The main window shows it under the big heading, with the rotator's own: "Turn offset −17°: the rotator itself reads 258°." A turn's note says where the rotator was sent.
+- The Beam Sweep window's plot says **Turn offset −17°** in its corner. A sweep's result says where the rotator itself was at the best heading, and the main window's note after a sweep says its headings include the offset.
+- The controller's own display, the ARCO's screen, and other programs connected to it (AetherSDR's rotator tile, say) still show the rotator's own heading.
+
+**Sweeps check it.** With an offset in use, only the sweeps made with it count, so they check it rather than repeat what set it: "Checking the −17° turn offset: over 5 sweeps with it from directions up to 160° apart, the best heading was typically the reported one … It holds." If 5 or more of them agree the beam is now 5° or more off (the antenna slipped, say), it suggests the new total, taking the one in use into account: best 8° clockwise with −17° in use suggests **−9°**, in place of −17°, not 8° more. Changing the offset starts the count again.
 
 ## Where the heading comes from
 

@@ -1033,45 +1033,62 @@ class OffsetAdvice:
 
 OFFSET_WHY = ("A best heading that's off the reported one by the same amount every way round points to the "
               "rotator, not the paths. A turn offset in Spotator adds it to every turn and takes it off the "
-              "heading read back, so the beam points where the Turn box says. If your controller has a heading "
-              "offset of its own, you could set it there instead, and leave Spotator's at 0.")
+              "heading read back, so the beam points where the Turn box says. Only the sweeps made with the "
+              "turn offset now in use count: with one in use, they check it, and changing it starts the count "
+              "again. If your controller has a heading offset of its own, you could set it there instead, and "
+              "leave Spotator's at 0.")
 
 
 def offset_advice(records: list[Record], current: int = 0) -> OffsetAdvice | None:
-    """Whether the sweeps so far say Spotator should add an offset to every turn, so the beam points
-    where the Turn box says: when most of OFFSET_MIN_SWEEPS or more, from directions OFFSET_MIN_SPAN_DEG
-    apart, agree on one. current: the turn offset in use. None with no sweeps."""
+    """Whether the sweeps made with the turn offset now in use (current) say it should change: with none,
+    whether to add one; with one, whether it still holds. A change is suggested when most of
+    OFFSET_MIN_SWEEPS or more, from directions OFFSET_MIN_SPAN_DEG apart, agree on one. None with no
+    sweeps at all."""
     if not records:
         return None
-    offsets = sorted(r.rotator_offset for r in records)
-    n = len(offsets)
-    typical = offsets[n // 2] if n % 2 else (offsets[n // 2 - 1] + offsets[n // 2]) / 2
-    agree = sum(abs(o - typical) <= OFFSET_AGREE_DEG for o in offsets)
-    span = max((circular_distance(a.reported, b.reported) for a in records for b in records), default=0.0)
-    way = "clockwise" if typical > 0 else "anticlockwise"
-    found = ("the rotator was typically best at the reported heading" if round(typical) == 0 else
-             f"the rotator was typically best {abs(typical):.0f}° {way} of the reported heading")
+    mine = [r for r in records if r.turn_offset == current]
+    n = len(mine)
+    if not mine:
+        text = (f"Checking the {current:+d}° turn offset: no sweeps with it yet. Each sweep around a spot "
+                "checks it." if current else
+                "Turn offset: none in use, and no sweeps made without one yet.")
+        return OffsetAdvice(0, float(current), 0, 0.0, None, text, OFFSET_WHY)
+    # How far off the reported heading the best one was, with the offset in use.
+    misses = sorted(signed_delta(r.reported, r.best) for r in mine)
+    miss = misses[n // 2] if n % 2 else (misses[n // 2 - 1] + misses[n // 2]) / 2
+    agree = sum(abs(m - miss) <= OFFSET_AGREE_DEG for m in misses)
+    span = max((circular_distance(a.reported, b.reported) for a in mine for b in mine), default=0.0)
+    fix = int(round(miss + current))
+    close = abs(fix - current) < OFFSET_MIN_DEG
+    way = "clockwise" if miss > 0 else "anticlockwise"
+    found = ("the best heading was typically the reported one" if round(miss) == 0 else
+             f"the best heading was typically {abs(miss):.0f}° {way} of the reported one")
     if n > 1:
         found += f", {agree} within {OFFSET_AGREE_DEG}° of that"
     sweeps = f"{n} sweep{'s' if n != 1 else ''}"
+    lead = f"Checking the {current:+d}° turn offset: over {sweeps} with it" if current else \
+        f"Turn offset: over {sweeps}"
+    change = "A change" if current else "One"
 
     def advice(text: str, suggest: int | None = None, why: str = OFFSET_WHY) -> OffsetAdvice:
-        return OffsetAdvice(n, typical, agree, span, suggest, f"Turn offset: {text}", why)
+        return OffsetAdvice(n, miss + current, agree, span, suggest, text, why)
 
     if n < OFFSET_MIN_SWEEPS or span < OFFSET_MIN_SPAN_DEG:
-        return advice(f"over {sweeps} so far, {found}. Suggested once {OFFSET_MIN_SWEEPS} sweeps from "
+        if current and close:
+            return advice(f"{lead} so far, {found}. It holds so far.")
+        return advice(f"{lead} so far, {found}. {change} is suggested once {OFFSET_MIN_SWEEPS} sweeps from "
                       f"directions at least {OFFSET_MIN_SPAN_DEG}° apart mostly agree.")
-    head = f"over {sweeps} from directions up to {span:.0f}° apart, {found}."
+    head = f"{lead} from directions up to {span:.0f}° apart, {found}."
     if agree < OFFSET_MAJORITY * n:
-        return advice(f"{head} They don't mostly agree, so none is suggested.",
+        return advice(f"{head} They don't mostly agree, so {'no change' if current else 'none'} is suggested.",
                       why="Best headings that differ from one station to the next are more likely the paths or "
                           "the beam's width than the rotator.")
-    fix = int(round(typical))
-    if abs(fix - current) < OFFSET_MIN_DEG:
-        return advice(f"{head} Spotator's {current:+d}° matches it." if current else
-                      f"{head} That's close enough: none needed.")
-    now = f" (now {current:+d}°)" if current else ""
-    return advice(f"{head} Suggested: {fix:+d}° in Spotator{now}.", fix)
+    if close:
+        return advice(f"{head} It holds." if current else f"{head} That's close enough: none needed.")
+    if not current:
+        return advice(f"{head} Suggested: {fix:+d}° in Spotator.", fix)
+    instead = "no turn offset (0°)" if fix == 0 else f"{fix:+d}° in Spotator"
+    return advice(f"{head} Suggested: {instead}, in place of {current:+d}°.", fix)
 
 
 def bin_noise(average: dict[int, float], bin_deg: int = BIN_DEG) -> float:

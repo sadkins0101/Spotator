@@ -202,6 +202,8 @@ def test_the_suggested_turn_offset_is_used_on_every_turn_and_the_sweep_then_agre
     assert w.offset_label.text() == "Turn offset -17°: the rotator itself reads 210°."
     assert w.turn_note.text().startswith("Turn offset set to -17°")
     assert window.advice.suggest is None and "Use " not in window.history_note.text()
+    assert window.history_note.text().startswith("Checking the -17° turn offset: no sweeps with it yet.")
+    assert window.plot.toolTip().startswith("Every heading here is where the beam points, with the -17° turn offset")
 
     w._on_spot_click(SpotClick("W6CALL", 14_025_000))
     assert wait_until(lambda: w.sweeper.running, 3000), w.turn_note.text()
@@ -211,8 +213,10 @@ def test_the_suggested_turn_offset_is_used_on_every_turn_and_the_sweep_then_agre
     assert sweep.circular_distance(res.best, REPORTED) <= 3, res.best
     assert w.sweeper.change.as_good or w.sweeper.change.same
     assert load_history()[-1].turn_offset == -17
-    assert window.history_note.text().startswith("Turn offset: over 6 sweeps")
-    assert "Spotator's -17° matches it." in window.history_note.text()
+    assert window.history_note.text().startswith("Checking the -17° turn offset: over 1 sweep with it so far,")
+    assert window.history_note.text().endswith("It holds so far. <a href=\"forget\">Forget these sweeps</a>")
+    assert f"the rotator itself was at {(res.best - 17) % 360:03d}° for {res.best:03d}°" in window.summary.text()
+    assert "Headings include the -17° turn offset." in w.turn_note.text()
 
     w.auto_turn.setChecked(True)
     window.on_click_box.setChecked(False)

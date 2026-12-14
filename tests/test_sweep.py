@@ -620,8 +620,8 @@ def test_a_turn_offset_is_suggested_once_most_sweeps_from_several_directions_agr
     assert sweep.offset_advice([]) is None
     one = sweep.offset_advice([record(275, 258)])
     assert one.suggest is None and one.text == (
-        "Turn offset: over 1 sweep so far, the rotator was typically best 17° anticlockwise of the reported "
-        "heading. Suggested once 5 sweeps from directions at least 60° apart mostly agree.")
+        "Turn offset: over 1 sweep so far, the best heading was typically 17° anticlockwise of the reported one. "
+        "One is suggested once 5 sweeps from directions at least 60° apart mostly agree.")
     # Five, but all from about the same direction: it could be the path.
     narrow = sweep.offset_advice([record(270 + i, 253 + i) for i in range(5)])
     assert narrow.suggest is None and narrow.span_deg < 60
@@ -629,26 +629,58 @@ def test_a_turn_offset_is_suggested_once_most_sweeps_from_several_directions_agr
     spread = [record(275, 258), record(40, 22), record(120, 104), record(200, 182), record(330, 340)]
     advice = sweep.offset_advice(spread)
     assert advice.suggest == -17 and advice.agree == 4 and advice.typical_deg == -17
-    assert advice.text == ("Turn offset: over 5 sweeps from directions up to 160° apart, the rotator was "
-                           "typically best 17° anticlockwise of the reported heading, 4 within 10° of that. "
+    assert advice.text == ("Turn offset: over 5 sweeps from directions up to 160° apart, the best heading was "
+                           "typically 17° anticlockwise of the reported one, 4 within 10° of that. "
                            "Suggested: -17° in Spotator.")
-    assert "adds it to every turn" in advice.detail
+    assert "adds it to every turn" in advice.detail and "changing it starts the count again" in advice.detail
     assert "If your controller has a heading offset of its own, you could set it there instead" in advice.detail
-    # In use already: the sweeps then find the best heading at the reported one, and it matches.
-    using = [record(r.reported, r.reported, turn_offset=-17) for r in spread]
-    matches = sweep.offset_advice(using, current=-17)
-    assert matches.suggest is None and matches.text.endswith("Spotator's -17° matches it.")
-    # Taken off again: the same sweeps suggest it again; changed by hand, they say so.
-    assert sweep.offset_advice(using, current=0).suggest == -17
-    assert sweep.offset_advice(using, current=-5).text.endswith("Suggested: -17° in Spotator (now -5°).")
     # They don't mostly agree: no suggestion.
     scattered = [record(275, 258), record(40, 60), record(120, 104), record(200, 230), record(330, 300)]
     advice = sweep.offset_advice(scattered)
-    assert advice.suggest is None and "don't mostly agree" in advice.text and "the paths" in advice.detail
+    assert advice.suggest is None and "don't mostly agree, so none is suggested" in advice.text
+    assert "the paths" in advice.detail
     small = [record(r.reported, (r.reported + 2) % 360) for r in spread]
     assert sweep.offset_advice(small).text.endswith("That's close enough: none needed.")
     # Clockwise: +20°.
     assert sweep.offset_advice([record(r.reported, (r.reported + 20) % 360) for r in spread]).suggest == 20
+
+
+def test_with_a_turn_offset_in_use_only_the_sweeps_made_with_it_check_it():
+    before = [record(r, (r - 17) % 360) for r in (275, 40, 120, 200, 330)]
+    # Just taken: the sweeps that found it don't check it.
+    fresh = sweep.offset_advice(before, current=-17)
+    assert fresh.sweeps == 0 and fresh.suggest is None
+    assert fresh.text == "Checking the -17° turn offset: no sweeps with it yet. Each sweep around a spot checks it."
+    # One sweep with it, best at the reported heading: it holds so far.
+    one = sweep.offset_advice(before + [record(275, 276, turn_offset=-17)], current=-17)
+    assert one.sweeps == 1 and one.suggest is None
+    assert one.text == ("Checking the -17° turn offset: over 1 sweep with it so far, the best heading was typically "
+                        "1° clockwise of the reported one. It holds so far.")
+    # One sweep 8° off: too soon to say.
+    off = sweep.offset_advice([record(275, 283, turn_offset=-17)], current=-17)
+    assert off.suggest is None and off.text.endswith(
+        "A change is suggested once 5 sweeps from directions at least 60° apart mostly agree.")
+    # Five with it from all round, best at the reported heading: it holds.
+    holds = [record(r, (r + d) % 360, turn_offset=-17) for r, d in ((275, 1), (40, -2), (120, 0), (200, 2), (330, -1))]
+    advice = sweep.offset_advice(before + holds, current=-17)
+    assert advice.suggest is None and advice.typical_deg == -17 and advice.text.endswith("It holds.")
+    assert advice.text.startswith("Checking the -17° turn offset: over 5 sweeps with it from directions up to 160° "
+                                  "apart, the best heading was typically the reported one, 5 within 10° of that.")
+    # The antenna slipped: five with it, best 8° clockwise of reported. -17 + 8 = -9.
+    slipped = [record(r, (r + 8) % 360, turn_offset=-17) for r in (275, 40, 120, 200, 330)]
+    advice = sweep.offset_advice(before + slipped, current=-17)
+    assert advice.suggest == -9 and advice.text.endswith("Suggested: -9° in Spotator, in place of -17°.")
+    # ... or all the way back: take it off.
+    back = [record(r, (r + 17) % 360, turn_offset=-17) for r in (275, 40, 120, 200, 330)]
+    advice = sweep.offset_advice(back, current=-17)
+    assert advice.suggest == 0 and advice.text.endswith("Suggested: no turn offset (0°), in place of -17°.")
+    # They don't agree: no change.
+    mixed = [record(r, (r + d) % 360, turn_offset=-17) for r, d in ((275, 15), (40, -12), (120, 0), (200, 25),
+                                                                     (330, -20))]
+    assert sweep.offset_advice(mixed, current=-17).text.endswith("They don't mostly agree, so no change is suggested.")
+    # Taken off again: only the sweeps made without one count.
+    assert sweep.offset_advice(holds, current=0).text == "Turn offset: none in use, and no sweeps made without one yet."
+    assert sweep.offset_advice(before + holds, current=0).suggest == -17
 
 
 def test_no_readings_no_best():

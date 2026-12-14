@@ -101,9 +101,17 @@ class PolarPlot(QWidget):
         self._result: sweep.Result | None = None
         self._span: tuple[int, int] | None = None
         self._heading: int | None = None
+        self._offset = 0
 
     def set_theme(self, theme: themes.MapTheme) -> None:
         self._theme = theme
+        self.update()
+
+    def set_offset(self, degrees: int) -> None:
+        """The turn offset in use: shown in the corner, since every heading here has it."""
+        self._offset = degrees
+        self.setToolTip(f"Every heading here is where the beam points, with the {degrees:+d}° turn offset: the "
+                        f"rotator itself is at the heading {degrees:+d}°." if degrees else "")
         self.update()
 
     def set_data(self, result: sweep.Result | None, span: tuple[int, int] | None) -> None:
@@ -188,6 +196,14 @@ class PolarPlot(QWidget):
         if self._heading is not None:
             p.setPen(QPen(t.color("heading"), 2.5))
             p.drawLine(QPointF(cx, cy), _point(cx, cy, self._heading, r_max * 0.9))
+
+        if self._offset:
+            bold = QFont(p.font())
+            bold.setBold(True)
+            p.setFont(bold)
+            p.setPen(t.color("heading"))
+            p.drawText(QPointF(pad / 2, fm.ascent() + 4), f"Turn offset {self._offset:+d}°")
+            p.setFont(self.font())
 
         x = pad / 2
         y = self.height() - fm.descent() - 4
@@ -352,6 +368,8 @@ class SweepWindow(QDialog):
         sweeper.runningChanged.connect(lambda on: self._show_result() if on else None)
         sweeper.finished.connect(self._on_finished)
         link.headingChanged.connect(self.plot.set_heading)
+        link.offsetChanged.connect(self._on_offset)
+        self.plot.set_offset(link.offset)
         link.connectedChanged.connect(lambda _on: self._refresh())
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._refresh)
@@ -465,7 +483,7 @@ class SweepWindow(QDialog):
             return
         records = load_history()
         records.append(sweep.Record(time.time(), plan.reference_name, plan.reference % 360, res.best,
-                                    c.gain_db, plan.deep, self.link.offset))
+                                    c.gain_db, plan.deep, self.sweeper.turn_offset))
         save_history(records)
 
     def _show_result(self) -> None:
@@ -481,6 +499,10 @@ class SweepWindow(QDialog):
         else:
             what = " (the antenna's)"
         headline, detail = sweep.describe_change(c, what)
+        if off := self.sweeper.turn_offset:
+            best = c.start if c.same else c.best  # the one the headline names
+            detail += (f" With the {off:+d}° turn offset in use, the rotator itself was at {(best + off) % 360:03d}° "
+                       f"for {best:03d}°.")
         size = self.font().pointSizeF() * 1.5
         self.summary.setText(f'<span style="font-size:{size:.0f}pt; font-weight:700">{html.escape(headline, quote=False)}'
                              f"</span><br>{html.escape(detail, quote=False)}")
@@ -495,11 +517,19 @@ class SweepWindow(QDialog):
             return
         links = []
         if self.advice.suggest is not None:
-            links.append(f'<a href="use">Use {self.advice.suggest:+d}° in Spotator</a>')
+            fix = self.advice.suggest
+            label = f"Use {fix:+d}° in Spotator" if fix else "Take the turn offset off"
+            links.append(f'<a href="use">{label}</a>')
         links.append('<a href="forget">Forget these sweeps</a>')
         self.history_note.setText(f"{html.escape(self.advice.text, quote=False)} " + " · ".join(links))
         self.history_note.setToolTip(self.advice.detail)
         self.history_note.show()
+
+    def _on_offset(self, degrees: int) -> None:
+        """A new turn offset: the plot says so, and the sweeps that check it start again."""
+        self.plot.set_offset(degrees)
+        if self.history_note.isVisibleTo(self):
+            self._show_history()
 
     def _on_link(self, link: str) -> None:
         if link == "use" and self.advice is not None and self.advice.suggest is not None:

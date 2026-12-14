@@ -57,6 +57,8 @@ class Sweeper(QObject):
         self.result: sweep.Result | None = None
         """The finished (or stopped) sweep's result, kept for the plot and Turn to best."""
         self.change: sweep.Change | None = None
+        self.turn_offset = 0
+        """The link's turn offset when the sweep started (a new one ends it, so it holds throughout)."""
         """A finished sweep's best heading against where it started (plan.initial); None if stopped."""
         self.status = ""
         self._running = False
@@ -133,6 +135,7 @@ class Sweeper(QObject):
         if self.why_not(trx) is not None:
             return False
         self.plan, self.trx, self.result, self.change = plan, trx, None, None
+        self.turn_offset = self.link.offset
         self._data = []
         self._index = 0
         self._passes = list(plan.passes)

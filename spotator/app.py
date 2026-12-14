@@ -1460,12 +1460,14 @@ class MainWindow(QMainWindow):
         if c is None or plan is None:
             return
         name = f" for {plan.reference_name}" if plan.turns_first and plan.reference_name else ""
+        off = self.sweeper.turn_offset
+        with_offset = f" Headings include the {off:+d}° turn offset." if off else ""
         if c.same:
-            self._note(f"Beam sweep{name}: {c.start:03d}°, where it started, is the best.")
+            self._note(f"Beam sweep{name}: {c.start:03d}°, where it started, is the best.{with_offset}")
             return
         way = "clockwise" if c.offset_deg > 0 else "anticlockwise"
         self._note(f"Beam sweep{name}: {c.gain_db:+.1f} dB at {c.best:03d}°, {abs(c.offset_deg):.0f}° {way} "
-                   f"of {c.start:03d}° where it started. Turn to Best is in the Beam Sweep window.")
+                   f"of {c.start:03d}° where it started. Turn to Best is in the Beam Sweep window.{with_offset}")
 
     def _auto_turn(self, entry: SpotEntry) -> None:
         """Turns to a clicked spot that resolved; otherwise the warning above already says why not."""
