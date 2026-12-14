@@ -4,7 +4,17 @@
 
 Spotator is a small desktop app that sits beside [AetherSDR](https://github.com/aethersdr/AetherSDR). When you click a DX spot on AetherSDR's panadapter, Spotator looks the station up, draws the great-circle path from your station on a map centred on you, and turns your rotator to the heading, at the press of a button or a hotkey, or straight away if you ask it to.
 
-![Spotator's main window](docs/screenshot.png)
+![Spotator's main window: a spot turned to after a beam sweep, with cluster and RBN spots on the map](docs/screenshot.png)
+
+## What's new since 0.1.0
+
+- **Beam sweep** ([more](#beam-sweep)). **Rotator → Beam Sweep…** turns the antenna across a sector, around a spot's reported heading or the antenna's, or a full circle, while reading a slice's S-meter from AetherSDR. It plots signal against heading, finds the best heading and the −3 dB beamwidth, and says how much better that is than where it started, such as **+3.5 dB at 257°**. **Deep sweep** is for CW and contest stations that come and go; **Sweep each clicked spot** sweeps around every spot you click. Sweeps are planned around the rotator's end stops.
+- **Turn offset** ([more](#turn-offset)). When sweeps from several directions agree that the beam is best a fixed amount off the reported heading, Spotator offers to add that offset to every turn, and later sweeps check that it still holds. It's Spotator's own setting (Settings → Turning); the controller's settings are never changed.
+- **Cluster and RBN spots on the map** ([more](#cluster-and-rbn-spots-on-the-map)). Spots from a DX cluster and the Reverse Beacon Network, placed by callbook or by country. Click a mark to look it up and turn to it, like a spot clicked in AetherSDR; with **Map clicks tune AetherSDR** ticked, it tunes AetherSDR too.
+- **Spot sources.** Cluster and RBN tabs like AetherSDR's SpotHub: a list of public servers (marking the clusters that carry RBN), a console, Auto-Connect, and **Copy from AetherSDR**. The **Spots: Cluster, RBN** lights in the main window show whether each is live (green), waiting (amber) or off (red); click one to open its tab.
+- **Saved lookups.** Callbook answers are kept on this computer (30 days unless you set otherwise), so each call goes to QRZ or HamQTH once.
+- **Main window.** Rotator, Spot and Last 30 spots cards; the map opens at Country+.
+- **Install and run.** Install with uv, with steps to update and uninstall; `spotator --help` and `spotator --version`.
 
 ## What it does
 
@@ -119,6 +129,8 @@ If nothing can be turned (empty box, rotator not connected), Spotator says why, 
 **Rotator → Beam Sweep…**, or **Beam sweep…** at the bottom of the window, turns the antenna across a range while reading a signal, then plots signal against heading and finds the best heading.
 
 A spot's reported heading is the great-circle bearing from your home to where the callbook puts the station. Your own installation (the antenna, the tower, what's around them) can make the best heading in practice differ from it by a few degrees or more. The sweep is for finding out.
+
+<img src="docs/beam-sweep.png" width="480" alt="The Beam Sweep window after a sweep around a spot's reported heading: +3.5 dB at 257°, and a turn offset offered">
 
 - **Around the reported heading** (the one in the Turn box, from the spot you clicked) is the usual sweep. It starts with a plain turn to the reported heading, waits for the rotator to come to rest, and reads the signal there for 2 seconds. Then it sweeps ±N° around it: out to one edge, across to the other, and back. If the antenna already points there, it skips the turn and just takes the reading.
 - **Or around the antenna's heading,** wherever it points now, or a **full circle**. A sector is ±10° to ±170° (±45° to start with). Before you start, the window says roughly how long it will take: on the ARCO, about a minute for ±45° around a spot, up to half a minute more when the turn there has to go the long way round, and about two minutes for a circle.
