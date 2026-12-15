@@ -6,9 +6,9 @@ Spotator is a small desktop app that sits beside [AetherSDR](https://github.com/
 
 ![Spotator's main window: a spot turned to after a beam sweep, with cluster and RBN spots on the map](docs/screenshot.png)
 
-## What's new since 0.1.0
+## What's new in 0.1.1
 
-- **Beam sweep** ([more](#beam-sweep)). **Rotator → Beam Sweep…** turns the antenna across a sector, around a spot's reported heading or the antenna's, or a full circle, while reading a slice's S-meter from AetherSDR. It plots signal against heading, finds the best heading and the −3 dB beamwidth, and says how much better that is than where it started, such as **+3.5 dB at 257°**. **Deep sweep** is for CW and contest stations that come and go; **Sweep each clicked spot** sweeps around every spot you click. Sweeps are planned around the rotator's end stops.
+- **Beam sweep** ([more](#beam-sweep)). **Rotator → Beam Sweep…** turns the antenna across a sector, around a spot's reported heading or the antenna's, or a full circle, while reading a slice's S-meter from AetherSDR. It plots signal against heading, finds the best heading and the −3 dB beamwidth, and says how much better that is than where it started, such as **+3.2 dB at 258°**. **Deep sweep** is for CW and contest stations that come and go; **Sweep each clicked spot** sweeps around every spot you click. Sweeps are planned around the rotator's end stops.
 - **Turn offset** ([more](#turn-offset)). When sweeps from several directions agree that the beam is best a fixed amount off the reported heading, Spotator offers to add that offset to every turn, and later sweeps check that it still holds. It's Spotator's own setting (Settings → Turning); the controller's settings are never changed.
 - **Cluster and RBN spots on the map** ([more](#cluster-and-rbn-spots-on-the-map)). Spots from a DX cluster and the Reverse Beacon Network, placed by callbook or by country. Click a mark to look it up and turn to it, like a spot clicked in AetherSDR; with **Map clicks tune AetherSDR** ticked, it tunes AetherSDR too.
 - **Spot sources.** Cluster and RBN tabs like AetherSDR's SpotHub: a list of public servers (marking the clusters that carry RBN), a console, Auto-Connect, and **Copy from AetherSDR**. The **Spots: Cluster, RBN** lights in the main window show whether each is live (green), waiting (amber) or off (red); click one to open its tab.
@@ -33,7 +33,7 @@ Spotator talks **Yaesu GS-232A over TCP**: `C` to read the heading, `Maaa` to tu
 
 | Rotator | Status |
 |---|---|
-| microHAM ARCO (firmware 4.2.B) | Tested, including the ARCO's own screen over VNC. |
+| microHAM ARCO (firmware 4.2.B) | Tested on a real one: turns, beam sweeps, and the ARCO's own screen over VNC. |
 | Other GS-232A controllers on the network | Should work; not yet a selectable model. Contributions welcome. |
 | Hamlib `rotctld` | Under consideration: it would cover most rotators Hamlib supports. |
 
@@ -126,22 +126,22 @@ If nothing can be turned (empty box, rotator not connected), Spotator says why, 
 
 ## Beam sweep
 
-**Rotator → Beam Sweep…**, or **Beam sweep…** at the bottom of the window, turns the antenna across a range while reading a signal, then plots signal against heading and finds the best heading.
+**Rotator → Beam Sweep…**, or **Beam sweep…** in the Rotator card, turns the antenna across a range while reading a signal, then plots signal against heading and finds the best heading.
 
 A spot's reported heading is the great-circle bearing from your home to where the callbook puts the station. Your own installation (the antenna, the tower, what's around them) can make the best heading in practice differ from it by a few degrees or more. The sweep is for finding out.
 
-<img src="docs/beam-sweep.png" width="480" alt="The Beam Sweep window after a sweep around a spot's reported heading: +3.5 dB at 257°, and a turn offset offered">
+<img src="docs/beam-sweep.png" width="480" alt="The Beam Sweep window after a sweep around a spot's reported heading: the gain at the best heading, and a turn offset offered">
 
 - **Around the reported heading** (the one in the Turn box, from the spot you clicked) is the usual sweep. It starts with a plain turn to the reported heading, waits for the rotator to come to rest, and reads the signal there for 2 seconds. Then it sweeps ±N° around it: out to one edge, across to the other, and back. If the antenna already points there, it skips the turn and just takes the reading.
 - **Or around the antenna's heading,** wherever it points now, or a **full circle**. A sector is ±10° to ±170° (±45° to start with). Before you start, the window says roughly how long it will take: on the ARCO, about a minute for ±45° around a spot, up to half a minute more when the turn there has to go the long way round, and about two minutes for a circle.
 - **Deep sweep** (off by default) is for a signal that comes and goes: CW, or a contest station listening between calls, where a single pass can cross the best heading during a gap and miss it. After the reading at the reported heading (4 seconds instead of 2), it sweeps a narrow window around it first, then wider ones out to the full sector, each both ways: ±15°, ±30° then ±45° for ±45°. The headings near the middle, where the best one most likely is, are crossed six times, the edges twice. Each heading's level is taken while the signal was there: readings more than 6 dB below that heading's strongest are left out, so the gaps don't drag it down. It takes about twice as long (about 2 minutes for ±45° around a spot). It applies to sector sweeps and to each clicked spot's sweep; a full circle is swept the ordinary way.
 - **Sweep each clicked spot** (off by default) does the sweep around the reported heading by itself for every spot you click, in AetherSDR or on the map, in place of *Turn automatically*. A newer click takes over from a sweep that's running, and a spot with no heading never moves the rotator. The Beam Sweep window opens to show it, without taking the focus from AetherSDR.
 - **The signal** is a slice's S-meter, which AetherSDR's TCI sends every 200 ms. Spotator picks the slice focused in AetherSDR; pick another in the list if you like.
-- **Both ways, averaged.** The rotator sweeps across and back without stopping between turns. Each S-meter reading gets the heading at the moment it arrived, worked out from the heading polls either side of it (every 0.25 s during a sweep). A reading always trails the antenna a little, and the two directions trail it in opposite ways, so the average cancels it out. Averaging also halves the effect of QSB.
+- **Both ways, averaged.** The rotator sweeps across and back without stopping between turns. Each S-meter reading gets the heading at the moment it arrived, worked out from the heading polls either side of it (every 0.25 s during a sweep). A reading always trails the antenna a little, and the two directions trail it in opposite ways, so the average cancels it out. A fade (QSB) during only one of the passes counts half, too.
 - **The best heading** is the middle of the beam's −3 dB points. Spotator also gives the −3 dB beamwidth and, after a full circle, how far down the far side is. If the beam doesn't fall 3 dB on both sides within the sector, it says the peak may be outside it.
-- **The result, big, at the end:** how much stronger the best heading is than where the sweep started, such as **+3.9 dB at 258°**, with one line under it: "vs -74 dBm at 275° (reported, WC6H) · beamwidth 30°". The start is the reported heading, or the antenna's for a sweep around it. If the difference is within the scatter of the readings, the line says so, and the starting heading is as good; if the start was best, the headline says that. Hover it for the result in full. The main window's note says it in a line too, for a click's sweep that left the focus in AetherSDR.
+- **The result, big, at the end:** how much stronger the best heading is than where the sweep started, such as **+3.2 dB at 258°**, with one line under it: "vs -74 dBm at 275° (reported, W6CALL) · beamwidth 30°". The start is the reported heading, or the antenna's for a sweep around it. If the difference is within the scatter of the readings, the line says so, and the starting heading is as good; if the start was best, the headline says that. Hover it for the result in full. The main window's note says it in a line too, for a click's sweep that left the focus in AetherSDR.
 - **The plot comes first.** The window keeps its text short, so the plot gets the room: hover **Deep sweep**, **Sweep each clicked spot**, **Start Sweep**, the result and the turn offset line for the full text. The status line under the result shows only what the result should be read with (a peak that may be outside the sector, a long way round at an end stop).
-- **Against the reported heading:** for example, "Best 258°, 17° anticlockwise of the reported 275° (WC6H), 4 dB stronger than at 275°". The level at the reported heading comes from the reading taken there before the sweep, averaged with the sweep's own readings there.
+- **Against the reported heading:** for example, "Best 258°, 17° anticlockwise of the reported 275° (W6CALL), 3 dB stronger than at 275°". The level at the reported heading comes from the reading taken there before the sweep, averaged with the sweep's own readings there.
 - **Afterwards the rotator stays where the sweep ended.** **Turn to Best** turns to the best heading when you press it.
 - **A steady carrier** gives the clearest result, such as a beacon or a broadcast station. For a station that comes and goes, tick **Deep sweep**. Either way, leave the slice alone while the sweep runs. A strong signal off the back shows up as a second lobe.
 
@@ -173,7 +173,7 @@ When one is in use, Spotator says so:
 
 - The main window shows it under the big heading, with the rotator's own: "Turn offset −17°: the rotator itself reads 258°." A turn's note says where the rotator was sent.
 - The Beam Sweep window's plot says **Turn offset −17°** in its corner. A sweep's result says where the rotator itself was at the best heading, and the main window's note after a sweep says its headings include the offset.
-- The controller's own display, the ARCO's screen, and other programs connected to it (AetherSDR's rotator tile, say) still show the rotator's own heading.
+- The controller's own display, the ARCO's screen, and other programs connected to it still show the rotator's own heading.
 
 **Sweeps check it.** With an offset in use, only the sweeps made with it count, so they check it rather than repeat what set it: "Turn offset −17° in use: holds over 5 sweeps." (hover it for the detail). If 5 or more of them agree the beam is now 5° or more off (the antenna slipped, say), it suggests the new total, taking the one in use into account: best 8° clockwise with −17° in use suggests **−9°**, in place of −17°, not 8° more. Changing the offset starts the count again.
 
@@ -217,7 +217,7 @@ Azimuthal equidistant, centred on home. Five zoom levels (Local, State, Country,
 AetherSDR tells TCI programs only about the spot you click, so for the rest of the band Spotator connects to the spot sources itself. **Spot sources…** (also in the File menu) has the same Cluster and RBN tabs as AetherSDR's SpotHub, with the same defaults:
 
 - **Server:** a drop-down of public servers, AetherSDR's own default first and selected. The cluster list has 18 more, 14 of them marked *carries RBN*: clusters that pass Reverse Beacon Network spots on, from the DXLab wiki's list and RBN's own. The RBN list has RBN's two ports, then those 14. Servers you've used are listed below. Or type your own, as `host` or `host:port`. Public servers come and go, so if one doesn't answer, try another.
-- **Cluster:** Server, Port (7300), Callsign, Auto-Connect, Startup Commands (sent after every login), Hide Unverified (GoCluster nodes only), Connect/Disconnect (it says so if the callsign or server is missing), a console with Send, and the spot colour (also in Settings → Display). DX Spider, AR-Cluster, CC Cluster and GoCluster nodes all work. Clusters that carry RBN send its spots only when asked: `SET/SKIMMER` on CC Cluster (add `SET/FT8` and `SET/FT4` for digital) and on DX Spider (`SET/SKIMMER FT8 FT4` for digital); W3LPL's welcome says `set/skimmer`. Put it under Startup Commands.
+- **Cluster:** Server, Port (7300), Callsign, Auto-Connect, Startup Commands (sent after every login), Hide Unverified (GoCluster nodes only), Connect/Disconnect (it says so if the callsign or server is missing), a console with Send, and the spot colour (also in Settings → Display). Spotator reads the spots of DX Spider, AR-Cluster, CC Cluster and GoCluster nodes. Clusters that carry RBN send its spots only when asked: `SET/SKIMMER` on CC Cluster (add `SET/FT8` and `SET/FT4` for digital) and on DX Spider (`SET/SKIMMER FT8 FT4` for digital); W3LPL's welcome says `set/skimmer`. Put it under Startup Commands.
 - **RBN:** the same, plus a rate limit. The default is `telnet.reversebeacon.net` port 7000 (CW and RTTY); port 7001 carries FT8. The Reverse Beacon Network asks people to connect through a DX cluster that carries its spots rather than to its own servers, which are meant for cluster nodes; either works here. Spots from skimmers (spotters ending `-#`) count as RBN on the map whichever tab they come through, so one cluster connection can carry both; the RBN tab keeps only those.
 - **SSID:** if AetherSDR is logged in to the same node with your call, some cluster software drops one of the two sessions. Give Spotator an SSID (it logs in as `CALL-2`, say), or use a different node. Spotator won't log its own two tabs in to one server with the same call.
 - **Copy from AetherSDR** fills in both tabs from AetherSDR's own SpotHub settings. It only reads them, from a copy, and connects nothing.
@@ -275,14 +275,13 @@ uv venv --allow-existing && uv pip install -e '.[dev]'
 
 The tests use no network, no real settings, cache or keychain: callbooks are faked, the rotator is a GS-232A simulator (`tests/sim.py`) on 127.0.0.1, and TCI, VNC and the DX cluster are local fake servers. The beam sweep tests use the simulator's ARCO-like motion (ramps, a 450° range and its choice of route, from measurements on a real ARCO) on a sped-up clock. On a Mac, two hotkey tests hold ⌃⌥⇧F19 for a moment. The OpenSSL check in `tests/test_vncauth.py` is skipped if OpenSSL's legacy provider is missing.
 
-The icon, `spotator/data/icon.png`, is drawn by `tools/make_icon.py` (`--icns` also makes a macOS `.icns`). The map data is built by `tools/build_mapdata.py`; see `spotator/data/NOTICE.md`.
+The icon, `spotator/data/icon.png`, is drawn by `tools/make_icon.py` (`--icns` also makes a macOS `.icns`). The map data is built by `tools/build_mapdata.py`; see `spotator/data/NOTICE.md`. The screenshots in `docs/` are made by `tools/make_screenshots.py`, from a staged session with test callsigns.
 
-## Not yet checked on real hardware
+## Not yet checked
 
-- QRZ's `geoloc` field on many live records (the rules follow QRZ's XML specification). If a record has none, QRZ results warn rather than turn, and HamQTH is tried next.
-- Windows and Linux beyond the test suite.
-- Logging in to live DX cluster nodes and RBN (the parser follows AetherSDR's, which is in daily use), including what each node does when the same call logs in twice.
-- The beam sweep. It is tested against a simulator built from the ARCO's measured motion, but hasn't yet run on a real rotator.
+- **Windows and Linux.** Spotator is developed, tested and used on a Mac. Neither the app nor its test suite has been run on the others yet.
+- **Every kind of cluster node.** Cluster and RBN spots have come in live, but not from every server in the list or every kind of node, and what each does when the same call logs in twice hasn't been checked. The parser follows AetherSDR's, which is in daily use.
+- **QRZ records placed only at a state or country centre.** The rules follow QRZ's XML specification. The live records checked so far were all placed by the station, its address, its grid or its ZIP code, as the specification describes.
 
 Reports welcome.
 

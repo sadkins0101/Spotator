@@ -18,7 +18,7 @@ so the k-th one answers the k-th C still waiting, and the reading was taken
 somewhere between that C going out and its reply coming back. The midpoint is
 the best guess when Wi-Fi holds one up for seconds.
 
-The turn offset (Settings → Rotator, suggested by the beam sweeps) is added
+The turn offset (Settings → Turning, suggested by the beam sweeps) is added
 to every turn sent and taken off every heading read, so every heading this
 class gives or takes is where the beam points. Only the bytes on the wire
 are the controller's own headings (raw_heading).

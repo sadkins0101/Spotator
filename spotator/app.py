@@ -1034,8 +1034,8 @@ class MainWindow(QMainWindow):
             self, f"About {APP_NAME}",
             f"<h3>{APP_NAME} {html.escape(__version__)}</h3>"
             "<p>Click a spot in AetherSDR, see its great-circle heading, turn the rotator to it.</p>"
-            "<p>Rotators: any controller that speaks Yaesu GS-232A over the network; set up for "
-            "the microHAM ARCO.</p>"
+            "<p>Rotators: the microHAM ARCO, over the network. Other controllers that speak Yaesu "
+            "GS-232A should work, but haven't been tested.</p>"
             "<p>Map outlines: Natural Earth (public domain). Street map © OpenStreetMap "
             "contributors. Callbook data from QRZ.com. Data provided by HamQTH.com. Country "
             "prefixes: cty.dat by AD1C, country-files.com (MIT licence).</p>"

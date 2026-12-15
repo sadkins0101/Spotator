@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spotator"
-version = "0.1.0"
+version = "0.1.1"
 description = "Turn a GS-232A rotator (such as the microHAM ARCO) to a spot clicked in AetherSDR: TCI spot click, QRZ/HamQTH lookup, great-circle map"
 readme = "README.md"
 license = "GPL-3.0-or-later"
