@@ -72,11 +72,11 @@ from .hotkey import IS_MAC, HotkeyError, TurnHotkey, mac_combo
 from .lookupcache import LookupCache
 from .mapview import MapView, SpotMark
 from .settings import KM_PER_MILE, LEVEL_NAMES, AppSettings
-from .sources import CLUSTER, RBN
+from .sources import CLUSTER, OTHER_BAND, RBN, band_of
 from .spotfeed import LIVE, OFF, WAITING, SpotFeed
 from .sweeper import Sweeper
 from .sweepview import SweepWindow
-from .tci import SpotClick, TciListener
+from .tci import SliceTuned, SpotClick, TciListener
 from .tiles import TileCache
 
 WARN_STYLE = ("QLabel { background: #5c3d00; color: #ffe2a8; border: 1px solid #b07a00;"
@@ -87,6 +87,11 @@ MAP_TUNES_TIP = ("A spot or a cluster or RBN mark clicked on this map tunes the 
                  "its frequency, over TCI, as a click on a spot in AetherSDR does (its mode stays as it is). "
                  "It needs AetherSDR 26.7.4 or newer to know which slice is focused; otherwise it tunes the "
                  "slice of your last spot click in AetherSDR, or slice A. Off: map clicks send AetherSDR nothing.")
+ONLY_BAND = "Only the active band's spots"
+ONLY_BAND_TIP = ("The map shows only spots on the band AetherSDR's focused slice is tuned to, and follows it when you "
+                 "change band or slice. The selected spot always stays. Off: every band ticked in Spot sources → "
+                 "Map. Before AetherSDR 26.7.4, which says which slice is focused, it goes by the slice of your "
+                 "last spot click there, or slice A.")
 MAX_RECENT = 30
 RECENT_COLUMNS = ("Time", "Call", "Heading", "Turned", "MHz", "Name", "Location")
 ICON_PATH = Path(__file__).with_name("data") / "icon.png"
@@ -94,6 +99,7 @@ PANEL_WIDTH = 360
 CARD_COLORS = {"rotator": "#3d8bd4", "spot": "#d49a22", "recent": "#3fa66b"}
 """The side panel's card borders: blue, amber and green, clear on a light or a dark window."""
 START_LEVEL = LEVEL_NAMES.index("Country+")
+MAP_TAB = "Map"  # in Spot sources, beside CLUSTER and RBN
 LIGHT_COLORS = {LIVE: "#2fb344", WAITING: "#e0a020", OFF: "#d64545"}
 """The spot sources' lights: green, amber, red."""
 APP_NAME = "Spotator"
@@ -674,6 +680,7 @@ class SettingsDialog(QDialog):
             beam_deg=self._custom_beam,
             lookup_days=self.keep_days.value(),
             map_tunes=self._current.map_tunes,
+            only_active_band=self._current.only_active_band,
             turn_offset=self.turn_offset.value(),
         )
 
@@ -704,6 +711,9 @@ class MainWindow(QMainWindow):
         """The slice focused in AetherSDR (trx, letter), from TCI's active_slice."""
         self._click_trx: int | None = None
         """The receiver of the last spot clicked in AetherSDR."""
+        self._slice_hz: dict[int, int] = {}
+        """Where each of AetherSDR's slices is tuned, by trx, from TCI's vfo."""
+        self._tci_up = False
         self._vnc = None
 
         self.tci = TciListener(self)
@@ -892,6 +902,20 @@ class MainWindow(QMainWindow):
         self.map_tunes = QCheckBox("Map clicks tune AetherSDR")
         self.map_tunes.setToolTip(MAP_TUNES_TIP)
         pinned.addWidget(self.map_tunes)
+        self.only_band = QCheckBox(ONLY_BAND)
+        self.only_band.setToolTip(ONLY_BAND_TIP)
+        pinned.addWidget(self.only_band)
+        self.band_warning = QLabel("")
+        """With "Only the active band's spots" on: why none of that band's can show, and where to fix it."""
+        self.band_warning.setWordWrap(True)
+        self.band_warning.setTextFormat(Qt.TextFormat.RichText)
+        self.band_warning.setStyleSheet(WARN_STYLE)
+        self.band_warning.hide()
+        pinned.addWidget(self.band_warning)
+        self.band_note = AutoHideLabel("")
+        self.band_note.setWordWrap(True)
+        self.band_note.setStyleSheet(NOTE_STYLE)
+        pinned.addWidget(self.band_note)
         row = QHBoxLayout()
         row.setSpacing(4)
         row.addWidget(QLabel("Spots:"))
@@ -994,6 +1018,9 @@ class MainWindow(QMainWindow):
         self.map_tunes_action = self._action(map_menu, "Map Clicks Tune AetherSDR", checkable=True)
         self.map_tunes_action.toggled.connect(self.map_tunes.setChecked)
         self.map_tunes.toggled.connect(self.map_tunes_action.setChecked)
+        self.only_band_action = self._action(map_menu, "Only the Active Band's Spots", checkable=True)
+        self.only_band_action.toggled.connect(self.only_band.setChecked)
+        self.only_band.toggled.connect(self.only_band_action.setChecked)
         self.greyline_action = self._action(map_menu, "Show Greyline", checkable=True)
         self.greyline_action.toggled.connect(self._on_greyline_toggled)
         theme_menu = map_menu.addMenu("Theme")
@@ -1051,6 +1078,8 @@ class MainWindow(QMainWindow):
         self.tci.meterRead.connect(self.sweeper.meter)
         self.tci.activeSlice.connect(self.sweeper.active_slice)
         self.tci.activeSlice.connect(self._on_active_slice)
+        self.tci.sliceTuned.connect(self._on_slice_tuned)
+        self.tci.connectedChanged.connect(self._on_tci_connected)
         self.sweeper.finished.connect(self._on_sweep_finished)
         self.sweep_button.clicked.connect(lambda: self._open_sweep())
         self.tci.statusChanged.connect(lambda t: self.tci_status.setText(f"TCI: {t}"))
@@ -1073,12 +1102,15 @@ class MainWindow(QMainWindow):
         self.recent.cellDoubleClicked.connect(lambda row, _col: self._on_recent_double(row))
         self.auto_turn.toggled.connect(self._on_auto_turn_toggled)
         self.map_tunes.toggled.connect(self._on_map_tunes_toggled)
+        self.only_band.toggled.connect(self._on_only_band_toggled)
+        self.band_warning.linkActivated.connect(self._open_band)
         self.hotkey.activated.connect(self._on_hotkey)
         self.map.headingPicked.connect(self._on_map_heading)
         self.map.spotPicked.connect(self._on_map_spot)
         # A cluster or RBN mark clicked on the map is a spot click, as in AetherSDR.
         self.map.clusterSpotPicked.connect(self._on_map_mark)
         self.feed.marksChanged.connect(self.map.set_cluster_spots)
+        self.feed.settingsChanged.connect(self._refresh_band)
         self.feed.statusChanged.connect(self._refresh_lights)
         self._lights_timer = QTimer(self)
         self._lights_timer.timeout.connect(self._refresh_lights)
@@ -1139,10 +1171,12 @@ class MainWindow(QMainWindow):
             self.rotator_status.setText("Set the rotator's address in Settings")
         self.runner.set_callbook(self._make_callbook())
         for box, on in ((self.auto_turn, c.auto_turn), (self.auto_turn_action, c.auto_turn),
-                        (self.map_tunes, c.map_tunes), (self.map_tunes_action, c.map_tunes)):
+                        (self.map_tunes, c.map_tunes), (self.map_tunes_action, c.map_tunes),
+                        (self.only_band, c.only_active_band), (self.only_band_action, c.only_active_band)):
             box.blockSignals(True)
             box.setChecked(on)
             box.blockSignals(False)
+        self._refresh_band()
         if first or old is None or old.turn_hotkey != c.turn_hotkey:
             self.hotkey_label.setText(self.hotkey.set_sequence(c.turn_hotkey))
         if self._selected:
@@ -1318,6 +1352,11 @@ class MainWindow(QMainWindow):
         self._note("Spots clicked on the map now tune AetherSDR's focused slice too." if on else
                    "Spots clicked on the map no longer tune AetherSDR.")
 
+    def _on_only_band_toggled(self, on: bool) -> None:
+        self.cfg.only_active_band = on
+        settings.save(self.cfg)
+        self._refresh_band()
+
     def _on_map_spot(self, call: str) -> None:
         """A spot already looked up, clicked on the map: a spot click like any other, so with
         auto-turn on it turns. Its saved answer makes the lookup instant, with no network."""
@@ -1362,10 +1401,67 @@ class MainWindow(QMainWindow):
     def _on_spot_click(self, click: SpotClick) -> None:
         if click.trx is not None:
             self._click_trx = click.trx
+            self._refresh_band()
         self._add_spot(click.call, click.freq_hz, clicked=True)
 
     def _on_active_slice(self, trx: int, letter: str) -> None:
         self._focused = (trx, letter)
+        self._refresh_band()
+
+    def _on_slice_tuned(self, tuned: SliceTuned) -> None:
+        self._slice_hz[tuned.trx] = tuned.freq_hz
+        self._refresh_band()
+
+    def _on_tci_connected(self, on: bool) -> None:
+        """AetherSDR says again where its slices are when it's back; until then, nobody knows."""
+        was, self._tci_up = self._tci_up, on
+        if was and not on:
+            self._slice_hz.clear()
+            self._focused = None
+            self._refresh_band()
+
+    def _active_slice(self) -> tuple[int, str]:
+        """(trx, what to call it) of the slice focused in AetherSDR, or the best guess before 26.7.4."""
+        if self._focused is not None:
+            return self._focused[0], f"slice {self._focused[1]}"
+        if self._click_trx is not None:
+            return self._click_trx, "the slice of your last spot click"
+        return 0, "slice A"
+
+    def _refresh_band(self) -> None:
+        """Limits the map to the active band with "Only the active band's spots" on, and says so when
+        that band's spots are turned off in Spot sources, or the band isn't known."""
+        on = self.cfg.only_active_band
+        hz = self._slice_hz.get(self._active_slice()[0]) if on else None
+        band = band_of(hz / 1000) if hz else None
+        name = "other frequencies" if band == OTHER_BAND else band or ""
+        self.only_band.setText(f"{ONLY_BAND} ({name})" if name else ONLY_BAND)
+        self.map.set_only_band(name)
+        if band != self.feed.only_band:
+            self.feed.set_only_band(band)
+            self._refresh_map_spots()
+        self.band_note.setText("The active band isn't known until AetherSDR says where it's tuned, over TCI. "
+                               "Every band is shown." if on and band is None else "")
+        f = self.feed.filter
+        if band is not None and band in f.hidden_bands:
+            why = f"{name[0].upper() + name[1:]} {'are' if band == OTHER_BAND else 'is'} turned off in Spot " \
+                  "sources, so no cluster or RBN spots show."
+            fix = f"tick <b>{band}</b>."
+        elif band is not None and not (f.show_cluster or f.show_rbn):
+            why = "Cluster and RBN spots are both turned off in Spot sources, so none show."
+            fix = "tick <b>Cluster spots</b> or <b>RBN spots</b>."
+        else:
+            self.band_warning.hide()
+            return
+        self.band_warning.setText(f"⚠ {why} To show them, open "
+                                  f'<a href="map" style="color: #ffd27a">Spot sources → Map</a> and {fix}')
+        self.band_warning.show()
+
+    def _open_band(self, _link: str) -> None:
+        """The warning's link: Spot sources at its Map tab, with the active band's box picked out."""
+        self._open_sources(MAP_TAB)
+        if self.feed.only_band in self.feed.filter.hidden_bands:
+            self._sources.map_tab.point_out(self.feed.only_band)
 
     def _on_map_mark(self, call: str, freq_hz: int) -> None:
         """A cluster or RBN mark clicked on the map: tune AetherSDR to it, then as a spot click."""
@@ -1376,12 +1472,7 @@ class MainWindow(QMainWindow):
         """Tune AetherSDR's focused slice to a spot clicked on the map, with "Map clicks tune AetherSDR" on."""
         if not self.cfg.map_tunes or not freq_hz:
             return
-        if self._focused is not None:
-            trx, which = self._focused[0], f"slice {self._focused[1]}"
-        elif self._click_trx is not None:
-            trx, which = self._click_trx, "the slice of your last spot click"
-        else:
-            trx, which = 0, "slice A"
+        trx, which = self._active_slice()
         if self.tci.tune(trx, freq_hz):
             self._note(f"Tuned {which} to {freq_hz / 1e6:.3f} MHz for {call}.")
         else:
@@ -1548,8 +1639,15 @@ class MainWindow(QMainWindow):
 
     def _refresh_map_spots(self) -> None:
         marks = [SpotMark(c, e.result.location.lat, e.result.location.lon, e.when)
-                 for c, e in self._entries.items() if e.result and e.result.location]
+                 for c, e in self._entries.items() if e.result and e.result.location and self._on_shown_band(e)]
         self.map.set_spots(marks)
+
+    def _on_shown_band(self, entry: SpotEntry) -> bool:
+        """Whether a looked-up spot belongs on the map: all do, unless it shows only the active band's.
+        The selected one always does: the Turn box's heading is its."""
+        band = self.feed.only_band
+        return band is None or entry.call == self._selected or \
+            (entry.freq_hz is not None and band_of(entry.freq_hz / 1000) == band)
 
     def _select(self, call: str) -> None:
         if call not in self._entries:
@@ -1692,13 +1790,14 @@ class MainWindow(QMainWindow):
                 button.setProperty("state", light.state)
 
     def _open_sources(self, tab: str | None = None) -> None:
-        """tab: CLUSTER or RBN to show that tab; None leaves it as it was."""
+        """tab: CLUSTER, RBN or MAP_TAB to show that tab; None leaves it as it was."""
         from .spotsources import SpotSourcesWindow
 
         if self._sources is None:
             self._sources = SpotSourcesWindow(self.feed, self)
         if tab is not None:
-            self._sources.tabs.setCurrentWidget(self._sources.feed_tabs[tab])
+            self._sources.tabs.setCurrentWidget(
+                self._sources.map_tab if tab == MAP_TAB else self._sources.feed_tabs[tab])
         self._sources.show()
         self._sources.raise_()
         self._sources.activateWindow()

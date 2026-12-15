@@ -410,6 +410,7 @@ class MapTab(QWidget):
             box = QCheckBox(name)
             box.setChecked(name not in f.hidden_bands)
             box.toggled.connect(self._changed)
+            box.toggled.connect(lambda _on, name=name: self._plain(name))
             grid.addWidget(box, i // 5, i % 5)
             self.bands[name] = box
         layout.addWidget(bands)
@@ -460,6 +461,19 @@ class MapTab(QWidget):
         for box in (self.show_cluster, self.show_rbn, self.refine):
             box.toggled.connect(self._changed)
         self.max_age.valueChanged.connect(self._changed)
+
+    def point_out(self, band: str) -> None:
+        """Bold, with the focus, until it's ticked: the band the main window's warning is about."""
+        for name, box in self.bands.items():
+            font = box.font()
+            font.setBold(name == band and not box.isChecked())
+            box.setFont(font)
+        self.bands[band].setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _plain(self, name: str) -> None:
+        font = self.bands[name].font()
+        font.setBold(False)
+        self.bands[name].setFont(font)
 
     def _show_lookups(self) -> None:
         if self.isVisible() or not self.lookups.text():

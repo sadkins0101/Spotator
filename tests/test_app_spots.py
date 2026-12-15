@@ -5,6 +5,7 @@ a fake QRZ and a simulated ARCO. No real servers."""
 from __future__ import annotations
 
 import sqlite3
+import threading
 
 import pytest
 from PySide6.QtCore import Qt
@@ -12,13 +13,14 @@ from PySide6.QtGui import QMouseEvent
 from conftest import wait_until
 from test_app import fake_qrz, moves, rotator_window, window_factory  # noqa: F401 (fixtures)
 from test_cluster import FakeNode
+from websockets.sync.server import serve
 
 from spotator import settings, sources, spotsources
 from spotator.app import MainWindow, SettingsDialog
 from spotator.callbook import Callbook, Credentials
 from spotator.dxspot import parse_spot_line
 from spotator.sources import CLUSTER, RBN
-from spotator.tci import SpotClick
+from spotator.tci import SliceTuned, SpotClick
 
 SPOT = "DX de W3LPL-#:   14025.0  JA1ABC       CW    22 dB  25 WPM  CQ      1824Z"
 
@@ -169,6 +171,150 @@ def test_map_clicks_tune_is_on_screen_in_the_map_menu_and_saved(window_factory):
     dialog = Dialog(w.cfg)  # Settings leaves it as it is
     settings.save(dialog.result_settings())
     assert settings.load().map_tunes
+
+
+def hear(w, *spots):
+    for call, khz in spots:
+        s = parse_spot_line(f"DX de W3LPL:{khz:>11.1f}  {call:<12} {'CW':<30} 1824Z")
+        w.feed.add(CLUSTER, s, w.feed._now())
+    w.feed._dirty = True
+    w.feed._tick()
+
+
+def shown(w):
+    return sorted(m.call for m in w.map._cluster)
+
+
+def test_only_the_active_bands_spots_follow_the_focused_slice(window_factory):  # noqa: F811
+    w = window_factory()
+    hear(w, ("JA1ABC", 14025), ("DL1ABC", 7025), ("VK6ABC", 14200))
+    w.tci.sliceTuned.emit(SliceTuned(0, 14_074_000))
+    w.tci.sliceTuned.emit(SliceTuned(1, 7_074_000))
+    w.tci.activeSlice.emit(0, "A")
+    assert not w.only_band.isChecked() and w.only_band.isVisibleTo(w)  # off by default: every band
+    assert w.only_band.text() == "Only the active band's spots"
+    assert shown(w) == ["DL1ABC", "JA1ABC", "VK6ABC"]
+    w.only_band.setChecked(True)
+    assert shown(w) == ["JA1ABC", "VK6ABC"] and w.only_band.text() == "Only the active band's spots (20m)"
+    assert w.map._only_band == "20m"
+    w.tci.activeSlice.emit(1, "B")  # another slice in focus
+    assert shown(w) == ["DL1ABC"] and w.only_band.text().endswith("(40m)")
+    w.tci.sliceTuned.emit(SliceTuned(0, 21_074_000))  # the other slice changes band: nothing to do with it
+    assert shown(w) == ["DL1ABC"]
+    w.tci.sliceTuned.emit(SliceTuned(1, 14_010_000))  # the focused one does
+    assert shown(w) == ["JA1ABC", "VK6ABC"]
+    w.tci.sliceTuned.emit(SliceTuned(1, 28_010_000))  # a band with no spots
+    assert shown(w) == [] and w.band_warning.isHidden()  # nothing's turned off: no warning
+    w.only_band.setChecked(False)
+    assert shown(w) == ["DL1ABC", "JA1ABC", "VK6ABC"] and w.map._only_band == ""
+    assert w.only_band.text() == "Only the active band's spots"
+
+
+def test_only_the_active_bands_spots_without_a_focused_slice(window_factory):  # noqa: F811
+    # AetherSDR before 26.7.4: the slice of the last click there, or slice A, as for tuning.
+    w = window_factory()
+    hear(w, ("JA1ABC", 14025), ("DL1ABC", 7025))
+    w.only_band.setChecked(True)
+    assert shown(w) == ["DL1ABC", "JA1ABC"]  # no frequency yet: every band, and it says why
+    assert "isn't known" in w.band_note.text() and w.band_note.isVisibleTo(w)
+    w.tci.sliceTuned.emit(SliceTuned(0, 14_074_000))
+    w.tci.sliceTuned.emit(SliceTuned(2, 7_074_000))
+    assert shown(w) == ["JA1ABC"] and w.band_note.text() == "" and not w.band_note.isVisibleTo(w)
+    w._on_spot_click(SpotClick("G0CALL", 7_030_000, trx=2))
+    assert shown(w) == ["DL1ABC"]
+    w.tci.connectedChanged.emit(True)
+    w.tci.connectedChanged.emit(False)  # AetherSDR gone: nobody knows the band now
+    assert shown(w) == ["DL1ABC", "JA1ABC"] and "isn't known" in w.band_note.text()
+
+
+def test_looked_up_spots_on_other_bands_leave_the_map_but_the_selected_one(window_factory):  # noqa: F811
+    w = window_factory()
+    w._on_spot_click(SpotClick("G0CALL", 14_074_000))
+    w._on_spot_click(SpotClick("JA1CALL", 21_074_000))
+    assert wait_until(lambda: {s.call for s in w.map._spots} == {"G0CALL", "JA1CALL"})
+    w.tci.sliceTuned.emit(SliceTuned(0, 14_010_000))
+    w.only_band.setChecked(True)
+    assert {s.call for s in w.map._spots} == {"G0CALL", "JA1CALL"}  # 15m, but selected
+    w.recent.setCurrentCell(1, 1)
+    assert w._selected == "G0CALL" and {s.call for s in w.map._spots} == {"G0CALL"}
+    assert [w.recent_row(r)[1] for r in range(2)] == ["JA1CALL", "G0CALL"]  # the history keeps both
+    w.only_band.setChecked(False)
+    assert {s.call for s in w.map._spots} == {"G0CALL", "JA1CALL"}
+
+
+def test_a_warning_when_the_active_band_is_turned_off_in_spot_sources(window_factory):  # noqa: F811
+    w = window_factory()
+    hear(w, ("JA1ABC", 14025))
+    w.feed.filter.hidden_bands = {"20m"}
+    w.tci.sliceTuned.emit(SliceTuned(0, 14_074_000))
+    assert w.band_warning.isHidden()  # the option is off: as before
+    w.only_band.setChecked(True)
+    assert w.band_warning.isVisibleTo(w) and shown(w) == []
+    assert "20m is turned off in Spot sources" in w.band_warning.text()
+    w.band_warning.linkActivated.emit("map")
+    tab = w._sources.map_tab
+    assert w._sources.isVisible() and w._sources.tabs.currentWidget() is tab
+    box = tab.bands["20m"]
+    assert box.font().bold() and not tab.bands["40m"].font().bold()
+    box.setChecked(True)  # ticked: the warning goes at once, and the spots come back
+    assert w.band_warning.isHidden() and not box.font().bold()
+    assert wait_until(lambda: shown(w) == ["JA1ABC"], 3000)
+    tab.show_cluster.setChecked(False)
+    assert w.band_warning.isHidden()  # RBN's still on
+    tab.show_rbn.setChecked(False)
+    assert "Cluster and RBN spots are both turned off" in w.band_warning.text() and w.band_warning.isVisibleTo(w)
+    tab.show_rbn.setChecked(True)
+    tab.bands["Other"].setChecked(False)
+    assert w.band_warning.isHidden()
+    w.tci.sliceTuned.emit(SliceTuned(0, 10_000_000))  # WWV: outside the bands
+    assert "Other frequencies are turned off" in w.band_warning.text() and "<b>Other</b>" in w.band_warning.text()
+    w.only_band.setChecked(False)
+    assert w.band_warning.isHidden()
+
+
+def test_only_the_active_bands_spots_is_in_the_map_menu_and_saved(window_factory):  # noqa: F811
+    assert not settings.load().only_active_band
+    w = window_factory()
+    action = w.only_band_action
+    assert action.text() == "Only the Active Band's Spots" and not action.isChecked()
+    action.setChecked(True)
+    assert w.only_band.isChecked() and settings.load().only_active_band
+    dialog = SettingsDialog(w.cfg)  # Settings leaves it as it is
+    settings.save(dialog.result_settings())
+    assert settings.load().only_active_band
+    w2 = MainWindow()
+    try:
+        assert w2.only_band.isChecked() and w2.only_band_action.isChecked()
+        assert w2.band_note.text()  # on from the start, before AetherSDR has said anything
+    finally:
+        w2.close()
+
+
+def test_the_band_comes_from_a_tci_server_on_connecting(window_factory):  # noqa: F811
+    w = window_factory()
+    hear(w, ("JA1ABC", 14025), ("DL1ABC", 7025))
+    w.only_band.setChecked(True)
+    received, go_on = [], threading.Event()
+
+    def handler(ws):
+        ws.send("vfo:0,0,14025000;vfo:0,1,7025000;vfo:1,0,21000000;active_slice:0,A;ready;")
+        go_on.wait(5)
+        ws.send("vfo:0,0,7030000;dds:0,7050000;")
+        try:
+            while True:
+                received.append(ws.recv(timeout=5))
+        except Exception:
+            pass
+
+    with serve(handler, "127.0.0.1", 0) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        w.tci.start(f"ws://127.0.0.1:{server.socket.getsockname()[1]}")
+        assert wait_until(lambda: shown(w) == ["JA1ABC"], 5000)
+        go_on.set()
+        assert wait_until(lambda: shown(w) == ["DL1ABC"], 5000)
+        w.tci.stop()
+        server.shutdown()
+    assert received == []  # it only listens
 
 
 def test_a_clicked_lookup_is_saved_reused_by_the_map_and_cleared_in_settings(window_factory):  # noqa: F811

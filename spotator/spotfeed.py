@@ -185,6 +185,8 @@ class SpotFeed(QObject):
     marksChanged = Signal(list)  # list[ClusterMark]
     statusChanged = Signal(str)
     """One line for the main window: what each feed is doing, "" when both are off."""
+    settingsChanged = Signal()
+    """The filter or a feed's settings changed (Spot sources)."""
 
     def __init__(self, runner: LookupRunner, view: Callable[[], tuple[tuple[float, float] | None, float]],
                  parent: QObject | None = None, clock: Callable[[], float] = time.time,
@@ -198,6 +200,8 @@ class SpotFeed(QObject):
         self._now = clock
         self.feeds: dict[str, FeedSettings] = {f: load_feed(f) for f in FEEDS}
         self.filter: SpotFilter = load_filter()
+        self.only_band: str | None = None
+        """Show only this band's spots (the main window's "Only the active band's spots"); None for all."""
         self.clients: dict[str, ClusterClient] = {}
         self.console: dict[str, deque[str]] = {}
         for name in FEEDS:
@@ -244,6 +248,15 @@ class SpotFeed(QObject):
             client.hide_unverified = f.hide_unverified
             client.startup_commands = f.commands()
         self._dirty = True
+        self.settingsChanged.emit()
+
+    def set_only_band(self, band: str | None) -> None:
+        """Show only one band's spots, or None for every band the filter shows. Spots on the other
+        bands are still kept, so changing band shows the new one's at once."""
+        if band != self.only_band:
+            self.only_band = band
+            self._dirty = True
+            self._tick()
 
     def start(self) -> None:
         """Connects the feeds set to auto-connect that have a callsign."""
@@ -419,7 +432,7 @@ class SpotFeed(QObject):
     def _latest(self, entry: FeedSpot) -> tuple[str, Heard] | None:
         cutoff = self._now() - self.filter.max_age_min * 60.0
         shown = [(b, h) for b, h in entry.bands.items()
-                 if h.when >= cutoff and self.filter.shows(h.source, b)]
+                 if h.when >= cutoff and self.filter.shows(h.source, b) and self.only_band in (None, b)]
         return max(shown, key=lambda bh: bh[1].when) if shown else None
 
     def marks(self) -> list[ClusterMark]:

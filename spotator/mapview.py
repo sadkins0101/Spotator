@@ -145,6 +145,8 @@ class MapView(QWidget):
         self._target: int | None = None
         self._spots: list[SpotMark] = []
         self._cluster: list[ClusterMark] = []
+        self._only_band = ""
+        """What the spots are limited to, for the caption: "20m"; "" for every band."""
         self._selected: str | None = None
         self._long_path = False
         self._cache: QPixmap | None = None
@@ -252,6 +254,12 @@ class MapView(QWidget):
         self._update_tick()
         self._update_hover()
         self.update()
+
+    def set_only_band(self, name: str) -> None:
+        """The one band whose spots are shown, for the caption; "" for every band."""
+        if name != self._only_band:
+            self._only_band = name
+            self.update()
 
     def set_theme(self, theme: themes.MapTheme) -> None:
         if theme == self._theme:
@@ -825,9 +833,11 @@ class MapView(QWidget):
         home = self._home[2] if self._home else ""
         p.drawText(QPointF(8, 16), f"{level} · radius {self._radius_km / unit_km:,.0f} {self._units}")
         p.drawText(QPointF(8, 32), f"Home {home}")
-        if self._cluster:
+        if self._cluster or self._only_band:
             approx = sum(1 for m in self._cluster if m.approx)
-            text = f"{len(self._cluster)} cluster/RBN spots"
+            text = f"{len(self._cluster) or 'No'} cluster/RBN spots"
+            if self._only_band:
+                text += f" on {self._only_band}"
             if approx:
                 text += f" · {approx} hollow: placed by country only"
             p.drawText(QPointF(8, self.height() - 8), text)

@@ -8,9 +8,9 @@ Spotator is a small desktop app that sits beside [AetherSDR](https://github.com/
 
 ## What's new in 0.1.1
 
-- **Beam sweep** ([more](#beam-sweep)). **Rotator → Beam Sweep…** turns the antenna across a sector, around a spot's reported heading or the antenna's, or a full circle, while reading a slice's S-meter from AetherSDR. It plots signal against heading, finds the best heading and the −3 dB beamwidth, and says how much better that is than where it started, such as **+3.2 dB at 258°**. **Deep sweep** is for CW and contest stations that come and go; **Sweep each clicked spot** sweeps around every spot you click. Sweeps are planned around the rotator's end stops.
+- **Beam sweep** ([more](#beam-sweep)). **Rotator → Beam Sweep…** turns the antenna across a sector, around a spot's reported heading or the antenna's, or a full circle, while reading a slice's S-meter from AetherSDR. It plots signal against heading, finds the best heading and the −3 dB beamwidth, and says how much better that is than where it started, such as **+3.4 dB at 258°**. **Deep sweep** is for CW and contest stations that come and go; **Sweep each clicked spot** sweeps around every spot you click. Sweeps are planned around the rotator's end stops.
 - **Turn offset** ([more](#turn-offset)). When sweeps from several directions agree that the beam is best a fixed amount off the reported heading, Spotator offers to add that offset to every turn, and later sweeps check that it still holds. It's Spotator's own setting (Settings → Turning); the controller's settings are never changed.
-- **Cluster and RBN spots on the map** ([more](#cluster-and-rbn-spots-on-the-map)). Spots from a DX cluster and the Reverse Beacon Network, placed by callbook or by country. Click a mark to look it up and turn to it, like a spot clicked in AetherSDR; with **Map clicks tune AetherSDR** ticked, it tunes AetherSDR too.
+- **Cluster and RBN spots on the map** ([more](#cluster-and-rbn-spots-on-the-map)). Spots from a DX cluster and the Reverse Beacon Network, placed by callbook or by country. Click a mark to look it up and turn to it, like a spot clicked in AetherSDR; with **Map clicks tune AetherSDR** ticked, it tunes AetherSDR too. **Only the active band's spots** ([more](#only-the-active-bands-spots)) keeps the map to the band you're on, and follows you when you change band.
 - **Spot sources.** Cluster and RBN tabs like AetherSDR's SpotHub: a list of public servers (marking the clusters that carry RBN), a console, Auto-Connect, and **Copy from AetherSDR**. The **Spots: Cluster, RBN** lights in the main window show whether each is live (green), waiting (amber) or off (red); click one to open its tab.
 - **Saved lookups.** Callbook answers are kept on this computer (30 days unless you set otherwise), so each call goes to QRZ or HamQTH once.
 - **Main window.** Rotator, Spot and Last 30 spots cards; the map opens at Country+.
@@ -41,7 +41,7 @@ Adding a GS-232A controller is one entry in [`spotator/rotators.py`](spotator/ro
 
 ## Requirements
 
-- AetherSDR 26.6.1 or newer (the first release that reports spot clicks over TCI), with its TCI server on. For the beam sweep, 26.7.4 or newer also tells Spotator which slice is focused; with older versions you pick the slice yourself.
+- AetherSDR 26.6.1 or newer (the first release that reports spot clicks over TCI), with its TCI server on. 26.7.4 or newer also tells Spotator which slice is focused, for the beam sweep, tuning from the map and the active band's spots; with older versions you pick the beam sweep's slice yourself, and the other two go by the slice of your last spot click.
 - Python 3.11 or newer, on macOS, Windows or Linux. The install below downloads a suitable Python if you don't have one; the one built into macOS is too old.
 - A QRZ.com XML subscription, or a free HamQTH account, for lookups.
 - A rotator controller reachable over the network (see above).
@@ -139,7 +139,7 @@ A spot's reported heading is the great-circle bearing from your home to where th
 - **The signal** is a slice's S-meter, which AetherSDR's TCI sends every 200 ms. Spotator picks the slice focused in AetherSDR; pick another in the list if you like.
 - **Both ways, averaged.** The rotator sweeps across and back without stopping between turns. Each S-meter reading gets the heading at the moment it arrived, worked out from the heading polls either side of it (every 0.25 s during a sweep). A reading always trails the antenna a little, and the two directions trail it in opposite ways, so the average cancels it out. A fade (QSB) during only one of the passes counts half, too.
 - **The best heading** is the middle of the beam's −3 dB points. Spotator also gives the −3 dB beamwidth and, after a full circle, how far down the far side is. If the beam doesn't fall 3 dB on both sides within the sector, it says the peak may be outside it.
-- **The result, big, at the end:** how much stronger the best heading is than where the sweep started, such as **+3.2 dB at 258°**, with one line under it: "vs -74 dBm at 275° (reported, W6CALL) · beamwidth 30°". The start is the reported heading, or the antenna's for a sweep around it. If the difference is within the scatter of the readings, the line says so, and the starting heading is as good; if the start was best, the headline says that. Hover it for the result in full. The main window's note says it in a line too, for a click's sweep that left the focus in AetherSDR.
+- **The result, big, at the end:** how much stronger the best heading is than where the sweep started, such as **+3.4 dB at 258°**, with one line under it: "vs -74 dBm at 275° (reported, W6CALL) · beamwidth 30°". The start is the reported heading, or the antenna's for a sweep around it. If the difference is within the scatter of the readings, the line says so, and the starting heading is as good; if the start was best, the headline says that. Hover it for the result in full. The main window's note says it in a line too, for a click's sweep that left the focus in AetherSDR.
 - **The plot comes first.** The window keeps its text short, so the plot gets the room: hover **Deep sweep**, **Sweep each clicked spot**, **Start Sweep**, the result and the turn offset line for the full text. The status line under the result shows only what the result should be read with (a peak that may be outside the sector, a long way round at an end stop).
 - **Against the reported heading:** for example, "Best 258°, 17° anticlockwise of the reported 275° (W6CALL), 3 dB stronger than at 275°". The level at the reported heading comes from the reading taken there before the sweep, averaged with the sweep's own readings there.
 - **Afterwards the rotator stays where the sweep ended.** **Turn to Best** turns to the best heading when you press it.
@@ -197,7 +197,7 @@ Each spot shows the call and frequency (or "(typed)" for a call you looked up), 
 
 - **File:** Look Up a Call… (⌘L; Ctrl+L on Windows and Linux), ARCO Screen…, Spot Sources…, Settings…, Quit. On a Mac, Settings, Quit and About sit in the Spotator menu as usual.
 - **Rotator:** Connect/Disconnect, Turn to the Heading in the Box, Stop (Esc), Beam Sweep…, Turn Automatically on Spot Clicks.
-- **Map:** the five zoom levels (⌘1–⌘5; Ctrl+1–5 on Windows and Linux), Zoom In, Zoom Out, Map Clicks Tune AetherSDR, Show Greyline and Theme.
+- **Map:** the five zoom levels (⌘1–⌘5; Ctrl+1–5 on Windows and Linux), Zoom In, Zoom Out, Map Clicks Tune AetherSDR, Only the Active Band's Spots, Show Greyline and Theme.
 - **Window** (Mac) and **Help**.
 
 ## The map
@@ -247,6 +247,15 @@ While spots are on the map, Spotator looks them up in your callbook for a better
 **Spot sources → Map** shows how many lookups went out in the last hour and day, and how many answers are saved. **Settings → Spots and callbooks → Clear Saved Lookups** forgets them all. A busy RBN feed sends far more calls than this pace allows; most stay where their prefix puts them until they're saved.
 
 **Click a mark** to treat it like a spot clicked in AetherSDR: with **Map clicks tune AetherSDR** ticked (under the TCI status at the bottom right, and in the Map menu; off by default), Spotator tunes AetherSDR's focused slice to the spot's frequency (its mode stays as it is). It looks the call up in QRZ or HamQTH, shows it under Spot with its heading, and adds it to the history. Press **Turn**, or with *Turn automatically on spot clicks* on, it turns by itself. Clicking a spot that's already been looked up works the same way, from its saved answer. The heading always comes from the lookup, never from where the mark sits: a mark placed by its country, or a call the callbook can't place precisely, gives no heading and never turns. Point at a mark or spot and it gets a ring, a hand pointer and a label with its call, so you know a click will take it; a click flashes the mark at once, before the lookup comes back. Rest the pointer there to see who spotted it, when, and how its position was found. A click anywhere else on the map just puts that bearing in the Turn box.
+
+### Only the active band's spots
+
+Tick **Only the active band's spots** (under **Map clicks tune AetherSDR** at the bottom right, or in the Map menu; off by default) to keep the map to the band AetherSDR's focused slice is tuned to. It follows you when you change band or slice:
+
+- A call shows only if it was spotted on that band, with its spot there, even if it was spotted somewhere else since. Spots you clicked earlier on other bands leave the map too, but stay in *Last 30 spots*. The selected spot always stays, since the Turn box's heading is its.
+- The checkbox names the band, and so does the count at the bottom of the map. Spots on the other bands are still collected, so a new band's show at once.
+- If that band is unticked in **Spot sources → Map**, a warning says so, with a link to its checkbox. Bands turned off there stay off.
+- Until AetherSDR says over TCI where it's tuned, every band is shown, with a note. Before AetherSDR 26.7.4, which says which slice is focused, Spotator goes by the slice of your last spot click there, or slice A.
 
 ## microHAM ARCO screen (VNC)
 

@@ -14,6 +14,11 @@ beam sweep it also reads two more that AetherSDR broadcasts to every client:
     rx_smeter:TRX,DBM;          each slice's S-meter, every 200 ms
     active_slice:TRX,LETTER;    the slice focused in AetherSDR (from 26.7.4)
 
+and, for "Only the active band's spots", each slice's frequency, sent when a
+client connects and whenever it changes:
+
+    vfo:TRX,0,FREQ_HZ;
+
 It sends one command, and only when asked: a spot clicked on Spotator's map
 tunes the slice focused in AetherSDR to the spot's frequency (VFO A of that
 receiver; TciServer::handleVfoRequest tunes the slice and confirms):
@@ -64,7 +69,15 @@ class ActiveSlice:
     letter: str
 
 
-Event = SpotClick | Meter | ActiveSlice
+@dataclass(frozen=True)
+class SliceTuned:
+    """Where a slice is tuned: vfo:TRX,0,FREQ_HZ; (VFO A; VFO B, channel 1, is its split transmit)."""
+
+    trx: int
+    freq_hz: int
+
+
+Event = SpotClick | Meter | ActiveSlice | SliceTuned
 
 
 def _parse_command(command: str) -> Event | None:
@@ -81,6 +94,10 @@ def _parse_command(command: str) -> Event | None:
         letter = fields[1] if len(fields) > 1 else ""
         letter = letter.upper() if letter.isascii() and letter.isalnum() and len(letter) <= 2 else ""
         return ActiveSlice(int(fields[0]), letter)
+    if name == "vfo":
+        if len(fields) != 3 or fields[1] != "0" or not (_digits(fields[0]) and _digits(fields[2])):
+            return None
+        return SliceTuned(int(fields[0]), int(fields[2])) if int(fields[2]) > 0 else None
     if name == "clicked_on_spot" and len(fields) == 2:
         call, freq = fields
         trx = None
@@ -121,7 +138,7 @@ def _digits(text: str) -> bool:
 
 
 def parse_events(message: str) -> list[Event]:
-    """Every spot click, S-meter reading and focus change in one TCI text message.
+    """Every spot click, S-meter reading, focus change and tuning in one TCI text message.
 
     A message may hold several ';'-ended commands; anything else is skipped.
     """
@@ -176,6 +193,7 @@ class TciListener(QObject):
     spotClicked = Signal(object)  # SpotClick
     meterRead = Signal(int, float, float)  # trx, dBm, time it arrived
     activeSlice = Signal(int, str)  # trx, letter
+    sliceTuned = Signal(object)  # SliceTuned
     statusChanged = Signal(str)
     connectedChanged = Signal(bool)
 
@@ -283,6 +301,8 @@ class TciListener(QObject):
                 self.meterRead.emit(event.trx, event.dbm, now)
             elif isinstance(event, ActiveSlice):
                 self.activeSlice.emit(event.trx, event.letter)
+            elif isinstance(event, SliceTuned):
+                self.sliceTuned.emit(event)
             elif deduper.accept(event, time.monotonic()):
                 self.spotClicked.emit(event)
 

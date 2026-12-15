@@ -168,6 +168,29 @@ def test_filters_by_source_and_band(feed_factory):
     assert [m.call for m in feed.marks()] == ["JA1ABC"]
 
 
+def test_only_one_bands_spots(feed_factory):
+    feed = feed_factory()
+    got = []
+    feed.marksChanged.connect(got.append)
+    feed.add(CLUSTER, spot("JA1ABC", 14025), feed.clock.t)
+    feed.add(CLUSTER, spot("JA1ABC", 7025), feed.clock.t + 5)  # on both: the newer is 40m
+    feed.add(RBN, spot("DL1ABC", 7030), feed.clock.t)
+    feed.add(CLUSTER, spot("VK6ABC", 21030), feed.clock.t)
+    feed.set_only_band("20m")
+    assert [(m.call, m.band, m.freq_khz) for m in got[-1]] == [("JA1ABC", "20m", 14025)]  # at once, its 20m spot
+    assert feed._candidates() == ["JA1ABC"]  # only what's shown is looked up
+    feed.set_only_band("40m")
+    assert {(m.call, m.band) for m in got[-1]} == {("JA1ABC", "40m"), ("DL1ABC", "40m")}
+    n = len(got)
+    feed.set_only_band("40m")  # no change: nothing redrawn
+    assert len(got) == n
+    feed.filter.hidden_bands = {"40m"}  # turned off in Spot sources: still off
+    assert feed.marks() == []
+    feed.filter.hidden_bands = set()
+    feed.set_only_band(None)
+    assert {m.call for m in got[-1]} == {"JA1ABC", "DL1ABC", "VK6ABC"}  # the others were kept
+
+
 def test_old_spots_leave_the_map(feed_factory):
     feed = feed_factory()
     feed.filter.max_age_min = 10

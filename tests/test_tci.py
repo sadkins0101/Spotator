@@ -101,6 +101,18 @@ def test_smeter_and_focus_are_read():
     assert parse_spot_clicks("rx_smeter:0,-73;") == []
 
 
+def test_slice_frequencies_are_read():
+    from spotator.tci import ActiveSlice, SliceTuned, parse_events
+
+    # AetherSDR's burst on connecting: VFO A and B of each slice, then which is focused.
+    burst = "vfo:0,0,14025000;vfo:0,1,14027000;dds:0,14050000;vfo:1,0,7030000;active_slice:1,B;ready;"
+    assert parse_events(burst) == [SliceTuned(0, 14_025_000), SliceTuned(1, 7_030_000), ActiveSlice(1, "B")]
+    assert parse_events("vfo:0,0,10368100000;") == [SliceTuned(0, 10_368_100_000)]  # 10 GHz, past 32 bits
+    for bad in ("vfo:0,0;", "vfo:0,0,0;", "vfo:0,0,-5;", "vfo:x,0,14025000;", "vfo:0,0,14.025;",
+                "vfo:0,0,1402500²;", "vfo:0;", "vfo:;"):
+        assert parse_events(bad) == [], bad
+
+
 def test_malformed_meters_are_ignored():
     from spotator.tci import parse_events
 
